@@ -70,7 +70,7 @@ def test_trilateration_launcher_uses_its_own_poetry_entrypoint(tmp_path):
     assert result.returncode == 0, result.stderr
     assert call_log.read_text(encoding="utf-8").splitlines() == [
         "run",
-        "manual_payload_trilateration",
+        "payload_manual_trilateration",
         "--config",
         str(config),
     ]
@@ -78,10 +78,10 @@ def test_trilateration_launcher_uses_its_own_poetry_entrypoint(tmp_path):
 
 def test_trilateration_compose_config_path_exists():
     compose = (REPO_ROOT / "compose-payload-manual-trilateration.yaml").read_text(encoding="utf-8")
-    config_path = REPO_ROOT / "simulation" / "config" / "manual_payload_trilateration_config.json"
+    config_path = REPO_ROOT / "simulation" / "config" / "payload_manual_trilateration_config.json"
 
     assert config_path.is_file()
-    assert "/simulation/config/manual_payload_trilateration_config.json" in compose
+    assert "/simulation/config/payload_manual_trilateration_config.json" in compose
     assert "avion-payload-manual-trilateration-ui" in compose
 
 
@@ -89,7 +89,7 @@ def test_poetry_registers_the_independent_trilateration_package_and_entrypoint()
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
     assert '{ include = "payload_manual_trilateration", from = "src" }' in pyproject
-    assert 'manual_payload_trilateration = "payload_manual_trilateration.main:main"' in pyproject
+    assert 'payload_manual_trilateration = "payload_manual_trilateration.main:main"' in pyproject
     assert 'run_payload_manual = "payload_manual.main:main"' in pyproject
 
 

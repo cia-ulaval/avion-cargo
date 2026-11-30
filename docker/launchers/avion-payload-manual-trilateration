@@ -19,5 +19,5 @@ if [[ -n "$UART_DEVICE" ]]; then
     exit 1
   fi
 fi
-exec poetry run manual_payload_trilateration \
+exec poetry run payload_manual_trilateration \
   --config "$CONFIG"

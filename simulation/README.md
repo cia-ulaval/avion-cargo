@@ -50,7 +50,7 @@ docker compose -f compose.yaml -f compose-payload-manual-trilateration.yaml up -
 COMPOSE_FILE=compose.yaml:compose-payload-manual-trilateration.yaml bash scripts/launch-simulation.sh
 ```
 
-La configuration utilisée est `simulation/config/manual_payload_trilateration_config.json`.
+La configuration utilisée est `simulation/config/payload_manual_trilateration_config.json`.
 Le scénario legacy reste accessible par `compose-payload-manual.yaml` et utilise toujours
 le paquet `payload_manual` et son interface d’origine.
 
