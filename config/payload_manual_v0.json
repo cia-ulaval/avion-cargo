@@ -1,49 +1,49 @@
 {
-  "payload_id": "payload-manual-reel",
-  "uart_device": "/dev/serial0",
-  "baudrate": 460800,
-  "controller_peer_id": 2,
-  "uwb": {
-    "anchor_id_by_target_id": {
-      "2": "manual-controller-d3k-node"
-    }
-  },
-  "wheels": [
-    {
-      "x": 0.039,
-      "y": 0.0675499815,
-      "yaw": 5.759586531581288,
-      "radius": 0.027,
-      "max_surface_velocity": 0.2,
-      "driver": {
-        "type": "mx1616",
-        "in1_pin": 13,
-        "in2_pin": 6
-      }
+    "payload_id": "payload-manual-reel",
+    "uart_device": "/dev/serial0",
+    "baudrate": 460800,
+    "controller_peer_id": 2,
+    "uwb": {
+        "anchor_id_by_target_id": {
+            "2": "manual-controller-d3k-node"
+        }
     },
-    {
-      "x": 0.039,
-      "y": -0.0675499815,
-      "yaw": 3.665191429188092,
-      "radius": 0.027,
-      "max_surface_velocity": 0.2,
-      "driver": {
-        "type": "mx1616",
-        "in1_pin": 20,
-        "in2_pin": 21
-      }
-    },
-    {
-      "x": -0.078,
-      "y": 0.0,
-      "yaw": 1.5707963267948966,
-      "radius": 0.027,
-      "max_surface_velocity": 0.2,
-      "driver": {
-        "type": "mx1616",
-        "in1_pin": 26,
-        "in2_pin": 19
-      }
-    }
-  ]
+    "wheels": [
+        {
+            "x": -0.039,
+            "y": 0.0675499815,
+            "yaw": 0.5235987756,
+            "radius": 0.027,
+            "max_surface_velocity": 0.2,
+            "driver": {
+                "type": "mx1616",
+                "in1_pin": 13,
+                "in2_pin": 6
+            }
+        },
+        {
+            "x": -0.039,
+            "y": -0.0675499815,
+            "yaw": 2.6179938780,
+            "radius": 0.027,
+            "max_surface_velocity": 0.2,
+            "driver": {
+                "type": "mx1616",
+                "in1_pin": 20,
+                "in2_pin": 21
+            }
+        },
+        {
+            "x": 0.078,
+            "y": 0.0,
+            "yaw": 4.7123889804,
+            "radius": 0.027,
+            "max_surface_velocity": 0.2,
+            "driver": {
+                "type": "mx1616",
+                "in1_pin": 26,
+                "in2_pin": 19
+            }
+        }
+    ]
 }
