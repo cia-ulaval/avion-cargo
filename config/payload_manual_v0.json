@@ -17,8 +17,8 @@
       "max_surface_velocity": 0.2,
       "driver": {
         "type": "mx1616",
-        "in1_pin": 6,
-        "in2_pin": 13
+        "in1_pin": 13,
+        "in2_pin": 6
       }
     },
     {
@@ -29,8 +29,8 @@
       "max_surface_velocity": 0.2,
       "driver": {
         "type": "mx1616",
-        "in1_pin": 19,
-        "in2_pin": 26
+        "in1_pin": 26,
+        "in2_pin": 19
       }
     },
     {
