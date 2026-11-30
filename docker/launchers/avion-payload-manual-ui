@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT="${AVION_CARGO_ROOT:-/workspace/avion-cargo}"
+
+if [[ -z "${DISPLAY:-}" ]] || ! timeout 5 xdpyinfo >/dev/null 2>&1; then
+  echo "Cannot access the X11 display (${DISPLAY:-unset})." >&2
+  echo "Run bash scripts/prepare-x11.sh from the host graphical session and check the container's XAUTHORITY mount and permissions." >&2
+  exit 2
+fi
+
+# WebKitGTK can render a blank window with the NVIDIA/PRIME environment used
+# for Gazebo. This small 2D interface uses Mesa software rendering by default.
+# Set AVION_MANUAL_UI_SOFTWARE_RENDERING=0 to use the inherited GPU settings.
+if [[ "${AVION_MANUAL_UI_SOFTWARE_RENDERING:-1}" == 1 ]]; then
+  export LIBGL_ALWAYS_SOFTWARE=1
+  export __GLX_VENDOR_LIBRARY_NAME=mesa
+  export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+  export __NV_PRIME_RENDER_OFFLOAD=0
+  export WEBKIT_DISABLE_DMABUF_RENDERER=1
+fi
+
+exec npm --prefix "$ROOT/src" --workspace payload-manual-ui run tauri:dev
