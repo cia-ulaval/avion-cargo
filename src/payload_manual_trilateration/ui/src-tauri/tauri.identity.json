@@ -1,7 +1,7 @@
 {
   "build": {
-    "beforeDevCommand": "npm --prefix ../../shared/ui --workspace payload-manual-trilateration-ui run dev",
-    "beforeBuildCommand": "npm --prefix ../../shared/ui --workspace payload-manual-trilateration-ui run build"
+    "beforeDevCommand": "npm --prefix ../../ --workspace payload-manual-trilateration-ui run dev",
+    "beforeBuildCommand": "npm --prefix ../../ --workspace payload-manual-trilateration-ui run build"
   },
   "productName": "Payload Manual Trilateration",
   "identifier": "ca.ulaval.cia.payload-manual-trilateration",

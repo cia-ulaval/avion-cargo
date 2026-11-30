@@ -19,4 +19,4 @@ if [[ "${AVION_MANUAL_UI_SOFTWARE_RENDERING:-1}" == 1 ]]; then
   export WEBKIT_DISABLE_DMABUF_RENDERER=1
 fi
 
-exec npm --prefix "$ROOT/src/shared/ui" --workspace payload-manual-trilateration-ui run tauri:dev
+exec npm --prefix "$ROOT/src" --workspace payload-manual-trilateration-ui run tauri:dev
