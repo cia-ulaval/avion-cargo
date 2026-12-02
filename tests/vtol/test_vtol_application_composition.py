@@ -81,3 +81,33 @@ def test_run_vtol_remains_the_single_vtol_cli_entry_point():
     scripts = project["tool"]["poetry"]["scripts"]
     assert scripts["run_vtol"] == "vtol.main:main"
     assert sum(value.startswith("vtol.main:") for value in scripts.values()) == 1
+
+
+def test_mission_landing_is_lazy_and_receives_the_existing_drone(monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+
+    d3kble = FakeD3kbleApplication()
+    drone = FakeDrone()
+    service = Mock(owns_drone=False)
+    builder = Mock(return_value=service)
+    monkeypatch.setattr(composition, "build_vtol_d3kble_application", lambda config, node_factory=None: d3kble)
+    monkeypatch.setattr(composition, "build_landing_service", builder)
+    config = make_configuration()
+    app = composition.build_vtol_application(config, drone_factory=lambda config: drone, use_simulated_cam=True)
+    builder.assert_not_called()
+    assert not app.runtime.flight_controller.owns_drone
+
+    async def scenario():
+        # Use the composed mission services: no separate MAVLink client is built.
+        services = app.runtime.mission_orchestrator._machine._pending_state.services
+        await services.landing.start()
+        await services.landing.stop()
+
+    asyncio.run(scenario())
+
+    builder.assert_called_once_with(config.autolanding, use_simulated_cam=True, drone=drone)
+    service.stop.assert_called_once()
+    assert not drone.closed
+    app.close()
+    assert drone.closed

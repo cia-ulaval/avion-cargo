@@ -130,6 +130,8 @@ class DroneStatus:
     yaw_rad: float | None = None
     attitude_timestamp_s: float | None = None
     position_timestamp_s: float | None = None
+    landed_state_timestamp_s: float | None = None
+    mode_since_monotonic_s: float | None = None
 
     @property
     def connected(self) -> bool:

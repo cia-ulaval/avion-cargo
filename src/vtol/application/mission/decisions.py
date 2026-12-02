@@ -7,6 +7,7 @@ from vtol.domain.mission.flight_section import FlightSection
 class MissionProgressStatus(Enum):
     IDLE = auto()
     ACTIVE = auto()
+    WAITING = auto()
     FAILED = auto()
 
 

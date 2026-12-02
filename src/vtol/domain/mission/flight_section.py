@@ -11,3 +11,4 @@ class FlightSection(IntEnum):
     PAYLOAD_TRANSFER = 3
     VTOL_TAKEOFF = 4
     PLANE_LANDING = 5
+    RETURN_HOME = 6

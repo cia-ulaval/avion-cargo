@@ -8,15 +8,18 @@ from loguru import logger
 from shared.application.state_machine import StateMachine
 from vtol.application.mission.context import MissionContext
 from vtol.application.mission.decisions import MissionProgress
+from vtol.application.mission.services import MissionServices
 from vtol.application.mission.states import IdleState
 
 
 class MissionOrchestrator:
     """Drive the VTOL mission state machine from current observation snapshots."""
 
-    def __init__(self, context_provider: Callable[[], MissionContext]):
+    def __init__(self, context_provider: Callable[[], MissionContext], services: MissionServices):
         self._context_provider = context_provider
-        self._machine: StateMachine[MissionContext, MissionProgress] = StateMachine(IdleState())
+        self._machine: StateMachine[MissionContext, MissionProgress] = StateMachine(
+            IdleState(services, observe_takeoff=True)
+        )
         self._last_progress: MissionProgress | None = None
 
     @property
@@ -51,4 +54,7 @@ class MissionOrchestrator:
                 except asyncio.TimeoutError:
                     pass
         finally:
-            await self._machine.close(self._context_provider())
+            await self.close()
+
+    async def close(self) -> None:
+        await self._machine.close(self._context_provider())

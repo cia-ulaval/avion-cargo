@@ -99,7 +99,7 @@ class ConfigurationValidator:
             # Combined VTOL configuration.
             autolanding = self._req_obj(raw, "autolanding", "root")
             self._req_obj(raw, "d3kble", "root")
-            self._no_extra_keys(raw, {"autolanding", "d3kble"}, "root")
+            self._no_extra_keys(raw, {"autolanding", "d3kble", "mission"}, "root")
             autolanding_path = "autolanding"
         else:
             # Legacy flat autolanding configuration.

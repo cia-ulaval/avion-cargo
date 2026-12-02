@@ -19,10 +19,11 @@ from vtol.infrastructure.persistence.vtol_application_configuration import VtolA
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Path to the combined VTOL configuration JSON (autolanding and d3kble)",
 )
+@click.option("--gz-simulation", is_flag=True, help="Use the Gazebo camera for mission precision landing")
 @logger.catch(reraise=True)
-def main(config_path: Path) -> None:
+def main(config_path: Path, gz_simulation: bool) -> None:
     config = VtolApplicationConfiguration.from_file(config_path)
-    application = build_vtol_application(config)
+    application = build_vtol_application(config, use_simulated_cam=gz_simulation)
 
     try:
         logger.info(

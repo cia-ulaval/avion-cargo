@@ -308,6 +308,7 @@ def test_mission_progress_and_landed_state_are_observed_separately(link):
 
     drone._handle_message(SimpleNamespace(get_type=lambda: "EXTENDED_SYS_STATE", vtol_state=3, landed_state=1))
     assert drone.status.landed_state is LandedState.ON_GROUND
+    assert drone.status.landed_state_timestamp_s is not None
     assert drone.status.vtol_state is VtolState.MULTICOPTER
 
 
@@ -325,6 +326,7 @@ def test_mission_observations_are_invalidated_when_heartbeat_expires(link):
     clock.now += 4.0
     assert not drone.get_status().connected
     assert drone.get_mission_execution_status().current_item_seq is None
+    assert drone.status.landed_state_timestamp_s is None
     assert drone.status.vtol_state is VtolState.UNKNOWN
 
 

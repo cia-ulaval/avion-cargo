@@ -320,7 +320,7 @@ if [[ ! -f "$CONFIG" ]]; then
   echo "VTOL configuration does not exist: $CONFIG" >&2
   exit 2
 fi
-exec poetry run run_vtol --config "$CONFIG"
+exec poetry run run_vtol --config "$CONFIG" --gz-simulation
 SCRIPT
 
 cat > /usr/local/bin/avion-payload <<'SCRIPT'
