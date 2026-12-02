@@ -3,6 +3,9 @@
 *.dae filter=lfs diff=lfs merge=lfs -text
 *.png filter=lfs diff=lfs merge=lfs -text
 
+assets/img/*.png -filter -diff -merge -text
+src/vtol/assets/static/images/*.png -filter -diff -merge -text
+
 # Keep generated 3D assets collapsed in GitHub reviews.
 simulation/models/**/*.obj linguist-generated=true
 simulation/models/**/*.mtl linguist-generated=true
