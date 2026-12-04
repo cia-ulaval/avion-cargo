@@ -4,14 +4,8 @@
         <static>true</static>
 
         <link name="map_link">
-            <collision name="paradise_field">
-                <geometry>
-                    <mesh>
-                        <uri>meshes/paradise_field.obj</uri>
-                        <scale>10 10 10</scale>
-                    </mesh>
-                </geometry>
-            </collision>
+            <!-- The aerial-photo mesh is visual only. The world supplies a
+                 single analytic ground plane at the same height. -->
             <visual name="paradise_field">
                 <geometry>
                     <mesh>

@@ -128,7 +128,8 @@
 
         <model name="infinite_ground_plane">
             <static>true</static>
-            <pose>0 0 -0.02 0 0 0</pose>
+            <!-- Match the photo surface; do not stack a mesh on this plane. -->
+            <pose>0 0 0 0 0 0</pose>
 
             <link name="link">
                 <collision name="collision">

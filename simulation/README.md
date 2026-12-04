@@ -41,6 +41,10 @@ L'ancien monde `runway_iris_aruco.sdf` reste disponible pour des essais ArUco av
 
 ## Tricopter QuadPlane avec Docker
 
+Le diagnostic des retournements au décollage, les collisions simplifiées, le réglage
+des roues et les tests physiques sont documentés dans le
+[guide de stabilité QuadPlane du wiki](https://github.com/cia-ulaval/avion-cargo/wiki/Stabilite-du-QuadPlane-dans-Gazebo).
+
 Docker clone `https://github.com/bertrand-awz/ardupilot.git` à la révision
 `ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version), qui contient l'API de lacet et
 l'applet `qland_yaw_alignment.lua`. Aucune copie locale d'ArduPilot n'est requise.
