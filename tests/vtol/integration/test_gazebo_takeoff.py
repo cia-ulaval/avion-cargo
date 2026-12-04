@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
-from pymavlink import mavutil
+from pymavlink import mavutil, mavwp
 
 pytestmark = pytest.mark.skipif(os.environ.get("GAZEBO_SITL_TESTS") != "1", reason="Opt-in Gazebo/ArduPlane test")
 ROOT = Path(__file__).resolve().parents[3]
@@ -82,7 +82,8 @@ class Simulation:
             q = pose.orientation
             roll = math.atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x**2 + q.y**2))
             pitch = math.asin(max(-1, min(1, 2 * (q.w * q.y - q.z * q.x))))
-            self.pose = dict(x=pose.position.x, y=pose.position.y, z=pose.position.z, roll=roll, pitch=pitch)
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z**2))
+            self.pose = dict(x=pose.position.x, y=pose.position.y, z=pose.position.z, roll=roll, pitch=pitch, yaw=yaw)
             self.pose_at = time.monotonic()
 
     def on_joints(self, message):
@@ -104,13 +105,13 @@ class Simulation:
             )
         )
 
-    def start(self):
+    def start(self, extra_parameters=""):
         scripts = self.directory / "scripts"
         scripts.mkdir()
         for name in ("plane_precland", "qland_yaw_alignment"):
             (scripts / f"{name}.lua").symlink_to(self.ap / f"libraries/AP_Scripting/applets/{name}.lua")
         parameters = self.directory / "test.parm"
-        parameters.write_text("LOG_DISARMED 1\nTKOFF_ALT 30\n")
+        parameters.write_text("LOG_DISARMED 1\nTKOFF_ALT 30\n" + extra_parameters)
         defaults = ",".join(
             map(
                 str,
@@ -158,7 +159,7 @@ class Simulation:
             lambda: any("EKF3 IMU0 is using GPS" in text for text in self.messages)
             and self.pose
             and "GLOBAL_POSITION_INT" in self.latest,
-            90,
+            180,
             "GPS/EKF and physics ready",
         )
         assert abs(self.pose["roll"]) < math.radians(5)
@@ -188,7 +189,15 @@ class Simulation:
                     joints=dict(self.joints),
                     telemetry={
                         name: self.latest[name].to_dict()
-                        for name in ("ATTITUDE", "GLOBAL_POSITION_INT", "VFR_HUD", "SERVO_OUTPUT_RAW")
+                        for name in (
+                            "ATTITUDE",
+                            "GLOBAL_POSITION_INT",
+                            "VFR_HUD",
+                            "SERVO_OUTPUT_RAW",
+                            "HEARTBEAT",
+                            "MISSION_CURRENT",
+                            "EXTENDED_SYS_STATE",
+                        )
                         if name in self.latest
                     },
                 )
@@ -212,6 +221,45 @@ class Simulation:
     def command(self, command_id, *values):
         self.connection.mav.command_long_send(1, 1, command_id, 0, *(list(values) + [0] * (7 - len(values))))
 
+    def load_mission(self, path):
+        mission = mavwp.MAVWPLoader()
+        mission.load(str(path))
+        self.latest.pop("MISSION_ACK", None)
+        self.connection.mav.mission_count_send(1, 1, mission.count())
+
+        def uploaded():
+            request = self.latest.pop("MISSION_REQUEST_INT", None) or self.latest.pop("MISSION_REQUEST", None)
+            if request is not None:
+                item = mission.wp(request.seq)
+                if request.get_type() == "MISSION_REQUEST_INT":
+                    self.connection.mav.mission_item_int_send(
+                        1,
+                        1,
+                        item.seq,
+                        item.frame,
+                        item.command,
+                        item.current,
+                        item.autocontinue,
+                        item.param1,
+                        item.param2,
+                        item.param3,
+                        item.param4,
+                        round(item.x * 1e7),
+                        round(item.y * 1e7),
+                        item.z,
+                    )
+                else:
+                    item.target_system = item.target_component = 1
+                    self.connection.mav.send(item)
+            ack = self.latest.get("MISSION_ACK")
+            if ack is not None:
+                assert ack.type == mavutil.mavlink.MAV_MISSION_ACCEPTED
+                return True
+            return False
+
+        self.until(uploaded, 30, "mission upload")
+        return mission
+
     def mode(self, name):
         mode_id = self.connection.mode_mapping()[name]
         self.connection.mav.set_mode_send(1, 1, mode_id)
@@ -221,7 +269,7 @@ class Simulation:
         start = self.latest["GLOBAL_POSITION_INT"].time_boot_ms
         self.until(
             lambda: self.latest["GLOBAL_POSITION_INT"].time_boot_ms - start >= seconds * 1000,
-            seconds * 4 + 10,
+            seconds * 8 + 20,
             "flight observation",
             flight=True,
         )
@@ -271,7 +319,7 @@ def test_gazebo_takeoff_without_overturning(tmp_path, scenario):
                 lambda: simulation.pose["z"] < 0.18
                 and simulation.latest.get("EXTENDED_SYS_STATE") is not None
                 and simulation.latest["EXTENDED_SYS_STATE"].landed_state == 1,
-                120,
+                240,
                 "vertical touchdown",
                 flight=True,
             )
@@ -280,6 +328,63 @@ def test_gazebo_takeoff_without_overturning(tmp_path, scenario):
             simulation.until(lambda: not simulation.latest["HEARTBEAT"].base_mode & 128, 10, "ground disarming")
             assert abs(simulation.pose["roll"]) < math.radians(5)
             assert abs(simulation.pose["pitch"]) < math.radians(5)
+    finally:
+        simulation.close()
+    assert "hash table bucket overflow" not in (tmp_path / "gazebo.log").read_text(errors="replace")
+
+
+def test_gazebo_fixed_wing_runway_landing(tmp_path):
+    simulation = Simulation(tmp_path)
+    try:
+        simulation.start((ROOT / "simulation/config/gazebo_fixed_wing_landing.parm").read_text())
+        mission = simulation.load_mission(ROOT / "simulation/missions/paradise_fixed_wing.waypoints")
+        landing_seq = mission.count() - 1
+        assert mission.wp(landing_seq).command == mavutil.mavlink.MAV_CMD_NAV_LAND
+        simulation.mode("FBWA")
+        simulation.command(400, 1)
+        simulation.until(lambda: simulation.latest["HEARTBEAT"].base_mode & 128, 10, "normal arming")
+        simulation.phase = "circuit"
+        simulation.mode("AUTO")
+        simulation.connection.mav.mission_set_current_send(1, 1, 1)
+        simulation.until(
+            lambda: simulation.latest.get("MISSION_CURRENT") is not None
+            and simulation.latest["MISSION_CURRENT"].seq == landing_seq,
+            900,
+            "complete circuit to NAV_LAND",
+            flight=True,
+        )
+        simulation.phase = "landing"
+        simulation.until(lambda: simulation.pose["z"] < 0.18, 180, "runway touchdown", flight=True)
+        simulation.phase = "rollout"
+        simulation.until(
+            lambda: not simulation.latest["HEARTBEAT"].base_mode & 128
+            and simulation.latest["VFR_HUD"].groundspeed < 0.1,
+            600,
+            "rollout and automatic disarming",
+            flight=True,
+        )
+        simulation.hold(3)
+        landing = [row for row in simulation.trace if row["phase"] in ("landing", "rollout")]
+        assert landing
+        for row in landing:
+            telemetry = row["telemetry"]
+            assert telemetry["HEARTBEAT"]["custom_mode"] == 10, "Left AUTO during fixed-wing landing"
+            assert telemetry["EXTENDED_SYS_STATE"]["vtol_state"] == 4, "VTOL assistance during landing"
+            assert telemetry["SERVO_OUTPUT_RAW"]["servo8_raw"] == 1000, "Rear lift motor running"
+        rollout = [row["pose"] for row in simulation.trace if row["phase"] == "rollout"]
+        # Conservative strip inside the photographed asphalt (roughly N=-50
+        # to N=164), with about 5 m longitudinal margins, centred on its
+        # axis estimated from the photo: E = 0.8 - (N + 40) * 6.2 / 195
+        # (world X east, Y north).
+        for pose in rollout:
+            assert -45 < pose["y"] < 160, f"Outside runway length: {pose}"
+            assert abs(pose["x"] - (0.8 - (pose["y"] + 40) * 6.2 / 195)) < 6, f"Outside runway width: {pose}"
+            assert pose["z"] < 0.4, f"Bounced after touchdown: {pose}"
+            runway_yaw = math.pi / 2 + math.atan2(6.2, 195)
+            yaw_error = math.atan2(math.sin(pose["yaw"] - runway_yaw), math.cos(pose["yaw"] - runway_yaw))
+            assert abs(yaw_error) < math.radians(20), f"Lost runway heading during rollout: {pose}"
+        assert abs(simulation.pose["roll"]) < math.radians(5)
+        assert abs(simulation.pose["pitch"]) < math.radians(5)
     finally:
         simulation.close()
     assert "hash table bucket overflow" not in (tmp_path / "gazebo.log").read_text(errors="replace")

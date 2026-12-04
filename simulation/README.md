@@ -45,6 +45,39 @@ Le diagnostic des retournements au décollage, les collisions simplifiées, le r
 des roues et les tests physiques sont documentés dans le
 [guide de stabilité QuadPlane du wiki](https://github.com/cia-ulaval/avion-cargo/wiki/Stabilite-du-QuadPlane-dans-Gazebo).
 
+### Atterrir en avion sur la piste
+
+Le scénario Paradise fournit une mission complète de décollage, circuit et atterrissage
+conventionnel : [missions/paradise_fixed_wing.waypoints](missions/paradise_fixed_wing.waypoints).
+Dans la console MAVProxy de `launch-simulation.sh`, appareil posé et désarmé au point
+de départ, charger ses paramètres complémentaires puis la mission :
+
+```text
+param load /workspace/avion-cargo/simulation/config/gazebo_vtol.parm
+param load /workspace/avion-cargo/simulation/config/gazebo_fixed_wing_landing.parm
+wp load /workspace/avion-cargo/simulation/missions/paradise_fixed_wing.waypoints
+wp list
+rc 1 1500
+rc 2 1500
+rc 3 1000
+rc 4 1500
+mode FBWA
+wp set 1
+arm throttle
+mode AUTO
+```
+
+Attendre la confirmation du chargement et que GPS/EKF soit prêt avant d'armer.
+La mission se termine par `NAV_LAND` en `AUTO`. Le complément désactive l'assistance
+automatique VTOL (`Q_ASSIST_SPEED=-1`) pour permettre l'essai avion, et configure
+`RTL_AUTOLAND=2` pour son marqueur `DO_LAND_START`. Ces réglages sont mémorisés par
+SITL. Le [guide d'atterrissage avion du wiki](https://github.com/cia-ulaval/avion-cargo/wiki/Atterrissage-avion-sur-piste)
+décrit la trajectoire, les résultats physiques, le retour aux réglages QuadPlane
+habituels et le test automatique reproductible. Il concerne le monde
+`paradise_vtol_payload_faruco.sdf` de `compose-full-mission.yaml`.
+
+### Démarrer le scénario tricopter
+
 Docker clone `https://github.com/bertrand-awz/ardupilot.git` à la révision
 `ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version), qui contient l'API de lacet et
 l'applet `qland_yaw_alignment.lua`. Aucune copie locale d'ArduPilot n'est requise.

@@ -37,6 +37,14 @@ SERVO7_FUNCTION      26
 SERVO7_MIN           1000
 SERVO7_MAX           2000
 GROUND_STEER_ALT     5
+# 0.292 m wheelbase, +/-30 degree wheel travel: ~1 m turning circle.
+# Keep full travel for taxiing; derate above 2 m/s to avoid skidding or
+# pivoting at touchdown. DRTMIN=50 cdeg at the servo is ~0.33 deg here
+# because the Gazebo mapping converts +/-45 deg to +/-30 deg.
+STEER2SRV_P          1.0
+STEER2SRV_DRTSPD     2
+STEER2SRV_DRTFCT     20
+STEER2SRV_DRTMIN     50
 
 # Independent front tilt outputs for vectored tricopter yaw.
 SERVO12_FUNCTION     75

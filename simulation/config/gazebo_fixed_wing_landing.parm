@@ -1,0 +1,10 @@
+# Simulation-only overlay for missions/paradise_fixed_wing.waypoints.
+# Load on the ground, after gazebo_vtol.parm. Restore Q_ASSIST_SPEED=15
+# before returning to the standard assisted QuadPlane scenario.
+Q_OPTIONS            1030
+Q_ASSIST_SPEED       -1
+# The mission contains DO_LAND_START; keep its normal arming check satisfied.
+RTL_AUTOLAND         2
+# Approach above the configured 11 m/s stall speed, then flare nose-up.
+TECS_LAND_ARSPD      12
+LAND_PITCH_DEG       3
