@@ -52,6 +52,11 @@ class Simulation:
                 (destination / "meshes").symlink_to(source / "meshes", target_is_directory=True)
             tree = ET.parse(source / "model.sdf")
             model = tree.getroot().find("model")
+            for link in model.findall("link"):
+                for sensor in link.findall("sensor[@type='camera']"):
+                    # These tests observe physics through Gazebo poses. Avoid
+                    # software camera rendering; keep IMU and rangefinder input.
+                    link.remove(sensor)
             for plugin in list(model.findall("plugin")):
                 if plugin.get("name") == "d3k_sim::D3kNodeSystem":
                     # UART transport does not affect physics; do not replace live PTY paths.
@@ -231,26 +236,24 @@ class Simulation:
             request = self.latest.pop("MISSION_REQUEST_INT", None) or self.latest.pop("MISSION_REQUEST", None)
             if request is not None:
                 item = mission.wp(request.seq)
-                if request.get_type() == "MISSION_REQUEST_INT":
-                    self.connection.mav.mission_item_int_send(
-                        1,
-                        1,
-                        item.seq,
-                        item.frame,
-                        item.command,
-                        item.current,
-                        item.autocontinue,
-                        item.param1,
-                        item.param2,
-                        item.param3,
-                        item.param4,
-                        round(item.x * 1e7),
-                        round(item.y * 1e7),
-                        item.z,
-                    )
-                else:
-                    item.target_system = item.target_component = 1
-                    self.connection.mav.send(item)
+                # ArduPlane also accepts INT items after a legacy request.
+                # Preserve centimetre coordinates across mission uploads.
+                self.connection.mav.mission_item_int_send(
+                    1,
+                    1,
+                    item.seq,
+                    item.frame,
+                    item.command,
+                    item.current,
+                    item.autocontinue,
+                    item.param1,
+                    item.param2,
+                    item.param3,
+                    item.param4,
+                    round(item.x * 1e7),
+                    round(item.y * 1e7),
+                    item.z,
+                )
             ack = self.latest.get("MISSION_ACK")
             if ack is not None:
                 assert ack.type == mavutil.mavlink.MAV_MISSION_ACCEPTED
@@ -354,6 +357,7 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
             flight=True,
         )
         simulation.phase = "landing"
+        assert simulation.pose["z"] < 30, "Landing started too high for the planned 20 m final approach"
         simulation.until(lambda: simulation.pose["z"] < 0.18, 180, "runway touchdown", flight=True)
         simulation.phase = "rollout"
         simulation.until(
@@ -366,6 +370,10 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
         simulation.hold(3)
         landing = [row for row in simulation.trace if row["phase"] in ("landing", "rollout")]
         assert landing
+        flare_heights = [
+            float(text.split()[1].removesuffix("m")) for text in simulation.messages if text.startswith("Flare ")
+        ]
+        assert flare_heights and max(flare_heights) < 10, "Flare started before reaching a safe touchdown height"
         for row in landing:
             telemetry = row["telemetry"]
             assert telemetry["HEARTBEAT"]["custom_mode"] == 10, "Left AUTO during fixed-wing landing"

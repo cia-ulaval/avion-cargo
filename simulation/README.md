@@ -76,6 +76,39 @@ décrit la trajectoire, les résultats physiques, le retour aux réglages QuadPl
 habituels et le test automatique reproductible. Il concerne le monde
 `paradise_vtol_payload_faruco.sdf` de `compose-full-mission.yaml`.
 
+La mission ci-dessus remplace le circuit QGC diagnostiqué le 8 décembre 2026,
+dont les points étaient espacés de 19 à 64 m, avec un doublon. Elle prévoit une
+finale alignée de 305 m depuis 20 m de hauteur (pente de 6,6 %).
+Son point de toucher `-35.3633967, 149.1652370` se situe 64 m avant le point QGC
+initial `-35.3628226, 149.1651655`, afin de garder une distance de roulage suffisante.
+Un premier essai conservant ce dernier point a bien atterri, mais a dépassé
+l'extrémité de la piste pendant le roulage ; le point de toucher ne doit pas être
+confondu avec le point d'arrêt.
+
+Charger explicitement le complément de paramètres avant chaque essai : il restaure
+`AIRSPEED_CRUISE=15`, `WP_RADIUS=30` et `TECS_LAND_ARSPD=12`, même après des modifications
+dans QGC. Les fichiers `--add-param-file` fournissent des valeurs par défaut et
+ne remplacent pas les valeurs déjà mémorisées dans l'EEPROM SITL.
+
+Éviter les circuits composés de petits points autour de la piste pour une mission
+avion : avec `WP_RADIUS=90`, plusieurs peuvent être validés presque simultanément.
+Le vol diagnostiqué a commencé l'atterrissage à 92,7 m de hauteur avec une pente
+calculée de 24,1°, puis l'arrondi à 82,7 m ; il s'est désarmé à 901 m de la cible.
+Prévoir une branche de mise en axe avant la finale. `NAV_LAND` reste ici un
+atterrissage conventionnel, autorisé par `Q_OPTIONS` bit 2 ; un atterrissage vertical
+demande une mission `NAV_VTOL_LAND` adaptée.
+
+L'essai Gazebo du 8 décembre 2026 avec ce profil a confirmé une entrée en approche
+à 22,9 m, un arrondi à 3 m, puis le toucher, le roulage et le désarmement automatique
+en `AUTO` avion. La vitesse finale était inférieure à 0,1 m/s ; le roulage est resté
+sur la piste, avec un écart latéral maximal de 0,25 m et environ 6 m jusqu'à son
+extrémité à l'arrêt. Pour rejouer le test physique isolé dans le conteneur :
+
+```bash
+docker compose exec -e GAZEBO_SITL_TESTS=1 dev poetry run pytest \
+  tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_fixed_wing_runway_landing -v
+```
+
 ### Démarrer le scénario tricopter
 
 Docker clone `https://github.com/bertrand-awz/ardupilot.git` à la révision
