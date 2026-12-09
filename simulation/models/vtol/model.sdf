@@ -91,6 +91,25 @@
                 <update_rate>1000</update_rate>
                 <visualize>false</visualize>
             </sensor>
+            <!-- Independent reference for comparing the SITL GNSS solution to the world. -->
+            <sensor name="gnss_reference" type="navsat">
+                <always_on>true</always_on>
+                <update_rate>5</update_rate>
+                <topic>/model/vtol/gnss</topic>
+                <navsat/>
+            </sensor>
+            <sensor name="pressure_reference" type="air_pressure">
+                <always_on>true</always_on>
+                <update_rate>25</update_rate>
+                <topic>/model/vtol/air_pressure</topic>
+                <air_pressure/>
+            </sensor>
+            <sensor name="altitude_reference" type="altimeter">
+                <always_on>true</always_on>
+                <update_rate>25</update_rate>
+                <topic>/model/vtol/altimeter</topic>
+                <altimeter/>
+            </sensor>
             <sensor name="sonar" type="gpu_lidar">
                 <pose>-0.193178 0 0.0076394 0 1.57079632679 0</pose>
                 <always_on>true</always_on>
@@ -685,8 +704,8 @@
                 </dynamics>
             </axis>
         </joint>
-        <!-- Passive tyres must roll freely: at 25 m/s a 30 mm wheel turns at
-             833 rad/s. Excessive joint damping acts as a permanent brake. -->
+        <!-- Low viscous damping at flight speeds. Small constant axle friction
+             represents the breakaway resistance of the passive tyres. -->
         <joint name="front_left_wheel_joint" type="revolute">
             <pose relative_to="steer_frame">0 0.0555 -0.032 0 0 0</pose>
             <parent>steer_frame</parent>
@@ -701,6 +720,7 @@
                 </limit>
                 <dynamics>
                     <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -718,6 +738,7 @@
                 </limit>
                 <dynamics>
                     <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -735,6 +756,7 @@
                 </limit>
                 <dynamics>
                     <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -752,6 +774,7 @@
                 </limit>
                 <dynamics>
                     <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -1111,6 +1134,7 @@
             <have_32_channels>0</have_32_channels>
             <modelXYZToAirplaneXForwardZDown degrees="true">0 0 0 180 0 0</modelXYZToAirplaneXForwardZDown>
             <gazeboXYZToNED degrees="true">0 0 0 180 0 90</gazeboXYZToNED>
+            <simulate_pitot>true</simulate_pitot>
             <imuName>main_frame::imu_sensor</imuName>
             <sensor>
                 <type>range</type>

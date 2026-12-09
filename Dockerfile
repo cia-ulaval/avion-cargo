@@ -106,12 +106,14 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     && cargo --version
 
 COPY simulation/versions/ardupilot_gazebo_plugin.version /tmp/versions/ardupilot_gazebo_plugin.version
+COPY simulation/patches/ardupilot-gazebo-pitot.patch /tmp/ardupilot-gazebo-pitot.patch
 
 RUN set -eux; \
     ARDUPILOT_GAZEBO_REF="$(cat /tmp/versions/ardupilot_gazebo_plugin.version)"; \
     test -n "${ARDUPILOT_GAZEBO_REF}"; \
     git clone --filter=blob:none --no-checkout https://github.com/ArduPilot/ardupilot_gazebo.git /home/dev/ardupilot_gazebo; \
     git -C /home/dev/ardupilot_gazebo checkout --detach "${ARDUPILOT_GAZEBO_REF}"; \
+    git -C /home/dev/ardupilot_gazebo apply /tmp/ardupilot-gazebo-pitot.patch; \
     git -C /home/dev/ardupilot_gazebo submodule update --init --recursive; \
     cd /home/dev/ardupilot_gazebo; \
     export GZ_VERSION=harmonic; \
@@ -158,6 +160,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        python3-colcon-common-extensions python3-rosdep python3-vcstool \
     && rm -rf /var/lib/apt/lists/*
+
+COPY simulation/world_home.py /usr/local/lib/avion/world_home.py
 
 RUN <<'CREATE_LAUNCHERS'
 set -eu
@@ -235,6 +239,11 @@ if [[ -n "$MODEL" ]]; then
 fi
 if [[ -n "$PARAM_FILE" ]]; then
   args+=("--add-param-file=$PARAM_FILE")
+fi
+if [[ -n "${AVION_SITL_HOME_VEHICLE:-}" ]]; then
+  HOME_READER="${AVION_SITL_HOME_READER:-/usr/local/lib/avion/world_home.py}"
+  sitl_home="$(python3 "$HOME_READER" "${AVION_WORLD:?Set AVION_WORLD to the Gazebo world}" "$AVION_SITL_HOME_VEHICLE")"
+  args+=(--custom-location "$sitl_home")
 fi
 if [[ -n "${AVION_SITL_GCS_OUT:-}" ]]; then
   args+=(--out "$AVION_SITL_GCS_OUT")

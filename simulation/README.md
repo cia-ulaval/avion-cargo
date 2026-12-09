@@ -45,6 +45,57 @@ Le diagnostic des retournements au décollage, les collisions simplifiées, le r
 des roues et les tests physiques sont documentés dans le
 [guide de stabilité QuadPlane du wiki](https://github.com/cia-ulaval/avion-cargo/wiki/Stabilite-du-QuadPlane-dans-Gazebo).
 
+### Paradise Field, Lakeland (Advanced)
+
+`compose-full-mission.yaml` représente le terrain de compétition du 4999 Air Show Road.
+La piste visible mesure environ 215 × 15 m, sur un axe de **88,34° vrai** vers l'est.
+L'avion démarre 20 m après le bord ouest, à **27,9776487° N, 82,0256148° O**.
+Le lanceur SITL lit ces coordonnées et le cap dans le monde SDF. Il utilise
+**39,56 m NAVD88** comme altitude sol de référence.
+
+L'orthophoto USDA NAIP (20 juillet 2025, 30 cm source) et le relief USGS 3DEP
+(LiDAR de sol à 1 m source) couvrent 1,4 × 1,4 km. Le relief visible et les
+collisions suivent les mêmes altitudes. Une surface de contact continue remplace
+les triangles sous la piste pour stabiliser le roulement. Les données et la
+génération du maillage sont décrites dans [les sources du terrain](models/paradise_field/SOURCES.md).
+
+Les traits orange et rouge matérialisent le départ d'entraînement et le repère de
+premier virage à **400 pi (121,92 m)**. Au nord de la piste se trouvent la charge
+et la DLZ d'entraînement, qui mesure 8 pi de côté et 4 mm d'épaisseur. Le détecteur
+est réglé pour le motif FArUco `FRACTAL_5L_6` de 1,780 m, mesuré hors marge blanche.
+La position de la DLZ et les marquages officiels sont déterminés sur place.
+Le trait de départ reprend le schéma d'entraînement 2025. La distance du trait
+rouge correspond à la règle de premier virage Advanced 2027.
+[Calendrier et site SAE Aero Design](https://www.saeaerodesign.com/cdsweb/reg/UpcomingCompList.aspx).
+
+Le monde utilise **19,6 °C** au sol et un vent régulier de **3,3 m/s venant du
+090° vrai**. La température correspond aux normales NOAA 1991–2020 du 5 au 7 mars
+à Lakeland. La vitesse est la moyenne des observations horaires de mars 2023–2026
+à KLAL, calmes inclus. L'est est le secteur de provenance le plus fréquent.
+La pression de référence ISA est de 1 013,25 hPa au niveau de la mer.
+[Normales NOAA](https://www.weather.gov/media/tbw/climate/normals/LLDF1DailyTable.pdf#page=3),
+[archives horaires KLAL](https://mesonet.agron.iastate.edu/request/download.phtml?network=FL_ASOS).
+
+Pour simuler le vent moyen de jour (4,3 m/s) pendant un essai, publiez la nouvelle
+vitesse dans le repère est–nord–haut. Utilisez `x: 0` pour un essai sans vent.
+
+```bash
+docker compose exec dev gz topic -t /world/iris_runway/wind -m gz.msgs.Wind \
+  -p 'linear_velocity: {x: -4.3, y: 0, z: 0}, enable_wind: true'
+```
+
+Les flux Gazebo `/model/vtol/gnss`, `/model/vtol/air_pressure` et
+`/model/vtol/altimeter` servent de références de diagnostic. Le baromètre Gazebo
+utilise l'ISA en altitude locale. ArduPilot reçoit le mouvement, l'IMU et le
+télémètre inférieur du monde. Le correctif du connecteur JSON ajouté à l'image
+Docker lui fournit aussi le vent NED et une mesure de vitesse air qui tient
+compte de l'orientation du Pitot. Le GNSS et le baromètre de l'EKF sont émulés
+dans SITL, avec un GNSS à 5 Hz et 100 ms de latence.
+
+Avec un stockage SITL déjà utilisé, chargez `gazebo_vtol.parm` puis redémarrez
+SITL pour appliquer le type de Pitot simulé et son offset nul. Les paramètres
+enregistrés ont priorité sur les valeurs par défaut de `--add-param-file`.
+
 ### Atterrir en avion sur la piste
 
 Le scénario Paradise fournit une mission complète de décollage, circuit et atterrissage
@@ -71,41 +122,25 @@ Attendre la confirmation du chargement et que GPS/EKF soit prêt avant d'armer.
 La mission se termine par `NAV_LAND` en `AUTO`. Le complément désactive l'assistance
 automatique VTOL (`Q_ASSIST_SPEED=-1`) pour permettre l'essai avion, et configure
 `RTL_AUTOLAND=2` pour son marqueur `DO_LAND_START`. Ces réglages sont mémorisés par
-SITL. Le [guide d'atterrissage avion du wiki](https://github.com/cia-ulaval/avion-cargo/wiki/Atterrissage-avion-sur-piste)
-décrit la trajectoire, les résultats physiques, le retour aux réglages QuadPlane
-habituels et le test automatique reproductible. Il concerne le monde
-`paradise_vtol_payload_faruco.sdf` de `compose-full-mission.yaml`.
+SITL. Le guide du wiki détaille les réglages QuadPlane et le protocole d'essai.
+[Atterrissage avion sur piste](https://github.com/cia-ulaval/avion-cargo/wiki/Atterrissage-avion-sur-piste).
 
-La mission ci-dessus remplace le circuit QGC diagnostiqué le 8 décembre 2026,
-dont les points étaient espacés de 19 à 64 m, avec un doublon. Elle prévoit une
-finale alignée de 305 m depuis 20 m de hauteur (pente de 6,6 %).
-Son point de toucher `-35.3633967, 149.1652370` se situe 64 m avant le point QGC
-initial `-35.3628226, 149.1651655`, afin de garder une distance de roulage suffisante.
-Un premier essai conservant ce dernier point a bien atterri, mais a dépassé
-l'extrémité de la piste pendant le roulage ; le point de toucher ne doit pas être
-confondu avec le point d'arrêt.
+Le circuit décolle vers l'est. Il prévoit une finale alignée de 305 m depuis
+20 m de hauteur (pente de 6,6 %). La cible de toucher `27.9776618, -82.0251068`
+se trouve 50 m après le trait orange et laisse environ 145 m de piste
+pour le roulage.
 
 Charger explicitement le complément de paramètres avant chaque essai : il restaure
 `AIRSPEED_CRUISE=15`, `WP_RADIUS=30` et `TECS_LAND_ARSPD=12`, même après des modifications
 dans QGC. Les fichiers `--add-param-file` fournissent des valeurs par défaut et
 ne remplacent pas les valeurs déjà mémorisées dans l'EEPROM SITL.
 
-Éviter les circuits composés de petits points autour de la piste pour une mission
-avion : avec `WP_RADIUS=90`, plusieurs peuvent être validés presque simultanément.
-Le vol diagnostiqué a commencé l'atterrissage à 92,7 m de hauteur avec une pente
-calculée de 24,1°, puis l'arrondi à 82,7 m ; il s'est désarmé à 901 m de la cible.
-Prévoir une branche de mise en axe avant la finale. `NAV_LAND` reste ici un
-atterrissage conventionnel, autorisé par `Q_OPTIONS` bit 2 ; un atterrissage vertical
-demande une mission `NAV_VTOL_LAND` adaptée.
-
-L'essai Gazebo du 8 décembre 2026 avec ce profil a confirmé une entrée en approche
-à 22,9 m, un arrondi à 3 m, puis le toucher, le roulage et le désarmement automatique
-en `AUTO` avion. La vitesse finale était inférieure à 0,1 m/s ; le roulage est resté
-sur la piste, avec un écart latéral maximal de 0,25 m et environ 6 m jusqu'à son
-extrémité à l'arrêt. Pour rejouer le test physique isolé dans le conteneur :
+Pour vérifier la géolocalisation et les instruments puis rejouer le circuit
+d'essai dans le conteneur :
 
 ```bash
 docker compose exec -e GAZEBO_SITL_TESTS=1 dev poetry run pytest \
+  tests/vtol/integration/test_gazebo_takeoff.py::test_paradise_geolocation_and_instruments \
   tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_fixed_wing_runway_landing -v
 ```
 
@@ -117,8 +152,8 @@ l'applet `qland_yaw_alignment.lua`. Aucune copie locale d'ArduPilot n'est requis
 Depuis la racine d'Autolander, activez le scénario tricopter puis lancez la simulation :
 
 ```bash
-docker compose -f compose.yaml -f compose-full-sim.yaml up --build --force-recreate -d dev
-COMPOSE_FILE=compose.yaml:compose-full-sim.yaml bash scripts/launch-simulation.sh
+docker compose -f compose.yaml -f compose-full-mission.yaml up --build --force-recreate -d dev
+COMPOSE_FILE=compose.yaml:compose-full-mission.yaml bash scripts/launch-simulation.sh
 ```
 
 Ajoutez vos fichiers Compose habituels pour l'affichage ou le GPU aux deux commandes.
@@ -135,7 +170,7 @@ dans le dépôt monté sous `/workspace/avion-cargo`.
 Après une modification du lanceur ou du Dockerfile, arrêtez la simulation puis
 reconstruisez et recréez le conteneur avec la commande ci-dessus. Si seules les
 variables d'environnement ou les publications de ports de Compose ont changé,
-utilisez `docker compose -f compose.yaml -f compose-full-sim.yaml up --force-recreate -d dev`,
+utilisez `docker compose -f compose.yaml -f compose-full-mission.yaml up --force-recreate -d dev`,
 avec les mêmes fichiers Compose X11/NVIDIA éventuels. Un simple `restart` n'applique
 pas ces changements. Voir les [options de `docker compose up`](https://docs.docker.com/reference/cli/docker/compose/up/).
 
@@ -202,13 +237,13 @@ Après cette mise à jour, arrêtez la simulation avec `Ctrl+C`, puis appliquez 
 ports et l'environnement au conteneur depuis la racine du dépôt sur l'hôte :
 
 ```bash
-export COMPOSE_FILE=compose.yaml:compose-full-sim.yaml
+export COMPOSE_FILE=compose.yaml:compose-full-mission.yaml
 docker compose up --force-recreate -d dev
 bash scripts/launch-simulation.sh
 ```
 
 Conservez vos fichiers Compose X11/NVIDIA éventuels dans `COMPOSE_FILE` ; pour Iris,
-omettez `compose-full-sim.yaml`. Si le lanceur embarqué dans l'image a aussi changé,
+omettez `compose-full-mission.yaml`. Si le lanceur embarqué dans l'image a aussi changé,
 ajoutez `--build`. `restart` seul n'applique pas les nouveaux ports ni les nouvelles
 variables d'environnement.
 

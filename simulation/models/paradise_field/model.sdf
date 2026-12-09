@@ -4,17 +4,30 @@
         <static>true</static>
 
         <link name="map_link">
-            <!-- The aerial-photo mesh is visual only. The world supplies a
-                 single analytic ground plane at the same height. -->
-            <visual name="paradise_field">
+            <visual name="terrain_visual">
                 <geometry>
                     <mesh>
                         <uri>meshes/paradise_field.obj</uri>
-                        <scale>100 100 100</scale>
                     </mesh>
                 </geometry>
                 <cast_shadows>false</cast_shadows>
             </visual>
+            <collision name="terrain_collision">
+                <geometry>
+                    <mesh>
+                        <uri>meshes/terrain_collision.obj</uri>
+                    </mesh>
+                </geometry>
+            </collision>
+            <!-- This slab fills the matching gap in the terrain collision mesh. -->
+            <collision name="runway_collision">
+                <pose>87.5 2.5 -0.1 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>225 35 0.2</size>
+                    </box>
+                </geometry>
+            </collision>
         </link>
     </model>
 </sdf>

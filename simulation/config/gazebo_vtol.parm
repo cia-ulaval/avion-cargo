@@ -60,6 +60,16 @@ RNGFND1_MIN          0.10
 RNGFND1_MAX          40.0
 RNGFND1_ORIENT       25
 
+# SITL GNSS emulates the installed receiver's 200 ms update interval.
+SIM_GPS1_HZ          5
+SIM_GPS1_LAG_MS      100
+
+# The Gazebo bridge provides true pitot airspeed. Keep its zero-pressure
+# offset at zero so the simulated headwind is not cancelled during boot.
+ARSPD_TYPE           100
+ARSPD_OFFSET         0
+ARSPD_SKIP_CAL       1
+
 # Autolanding
 STICK_MIXING         1
 RC_OVERRIDE_TIME     0.5

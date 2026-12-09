@@ -1,0 +1,3 @@
+meshes/paradise_field.obj -filter -diff -merge -text
+meshes/paradise_field.mtl -filter -diff -merge text
+meshes/terrain_collision.obj -filter -diff -merge -text

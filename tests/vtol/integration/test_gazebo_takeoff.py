@@ -7,6 +7,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -16,11 +17,15 @@ from pymavlink import mavutil, mavwp
 
 pytestmark = pytest.mark.skipif(os.environ.get("GAZEBO_SITL_TESTS") != "1", reason="Opt-in Gazebo/ArduPlane test")
 ROOT = Path(__file__).resolve().parents[3]
+WORLD = ROOT / "simulation/worlds/paradise_vtol_payload_faruco.sdf"
 
 
 class Simulation:
     def __init__(self, directory):
+        from gz.msgs10.altimeter_pb2 import Altimeter
+        from gz.msgs10.fluid_pressure_pb2 import FluidPressure
         from gz.msgs10.model_pb2 import Model
+        from gz.msgs10.navsat_pb2 import NavSat
         from gz.msgs10.pose_v_pb2 import Pose_V
         from gz.transport13 import Node, NodeOptions
 
@@ -31,7 +36,10 @@ class Simulation:
         self.port = 5760 + 10 * self.instance
         self.fdm_port = 9002 + 10 * self.instance
         self.processes, self.streams, self.messages, self.trace = [], [], [], []
-        self.latest, self.pose, self.joints = {}, {}, {}
+        self.latest, self.pose, self.joints, self.sensors = {}, {}, {}, {}
+        self.home = subprocess.check_output(
+            [sys.executable, str(ROOT / "simulation/world_home.py"), str(WORLD), "vtol"], text=True
+        ).strip()
         self.connection = None
         self.last_rc = self.last_heartbeat = self.last_sample = 0
         self.pose_at = 0
@@ -70,6 +78,10 @@ class Simulation:
         self.node = Node(options)
         assert self.node.subscribe(Pose_V, "/world/iris_runway/dynamic_pose/info", self.on_pose)
         assert self.node.subscribe(Model, "/world/iris_runway/model/vtol/joint_state", self.on_joints)
+        for sensor, message in (("gnss", NavSat), ("air_pressure", FluidPressure), ("altimeter", Altimeter)):
+            assert self.node.subscribe(
+                message, f"/model/vtol/{sensor}", lambda reading, name=sensor: self.sensors.__setitem__(name, reading)
+            )
         self.env = os.environ.copy()
         self.env.update(
             GZ_PARTITION=partition,
@@ -129,7 +141,7 @@ class Simulation:
             )
         )
         self.launch(
-            ["gz", "sim", "-s", "-r", "-v", "2", str(ROOT / "simulation/worlds/paradise_vtol_payload_faruco.sdf")],
+            ["gz", "sim", "-s", "-r", "-v", "2", str(WORLD)],
             "gazebo",
         )
         self.launch(
@@ -144,7 +156,7 @@ class Simulation:
                 "--defaults",
                 defaults,
                 "--home",
-                "-35.363262,149.165237,584,0",
+                self.home,
             ],
             "sitl",
         )
@@ -158,7 +170,7 @@ class Simulation:
                 time.sleep(0.1)
         assert self.connection is not None, "SITL did not open its MAVLink port"
         self.until(lambda: "HEARTBEAT" in self.latest, 25, "heartbeat")
-        for message_id in (24, 30, 33, 36, 74, 245):
+        for message_id in (24, 30, 33, 36, 74, 132, 245):
             self.command(511, message_id, 50000)
         self.until(
             lambda: any("EKF3 IMU0 is using GPS" in text for text in self.messages)
@@ -293,6 +305,37 @@ class Simulation:
             stream.close()
         self.node.unsubscribe("/world/iris_runway/dynamic_pose/info")
         self.node.unsubscribe("/world/iris_runway/model/vtol/joint_state")
+        for sensor in ("gnss", "air_pressure", "altimeter"):
+            self.node.unsubscribe(f"/model/vtol/{sensor}")
+
+
+def test_paradise_geolocation_and_instruments(tmp_path):
+    simulation = Simulation(tmp_path)
+    try:
+        simulation.start()
+        simulation.until(
+            lambda: {"VFR_HUD", "GPS_RAW_INT"} <= simulation.latest.keys() and len(simulation.sensors) == 3,
+            30,
+            "GNSS, pressure, altimeter and airspeed data",
+        )
+        latitude, longitude, elevation, heading = map(float, simulation.home.split(","))
+        gps = simulation.latest["GPS_RAW_INT"]
+        reference = simulation.sensors["gnss"]
+        assert gps.fix_type >= 3
+        assert gps.lat / 1e7 == pytest.approx(latitude, abs=0.00003)
+        assert gps.lon / 1e7 == pytest.approx(longitude, abs=0.00003)
+        assert gps.alt / 1000 == pytest.approx(elevation, abs=3)
+        assert reference.latitude_deg == pytest.approx(latitude, abs=0.00001)
+        assert reference.longitude_deg == pytest.approx(longitude, abs=0.00001)
+        assert reference.altitude == pytest.approx(elevation, abs=0.5)
+        assert simulation.sensors["air_pressure"].pressure == pytest.approx(101325, abs=100)
+        assert abs(simulation.sensors["altimeter"].vertical_position) < 0.5
+        flight = simulation.latest["VFR_HUD"]
+        assert flight.heading == pytest.approx(heading, abs=6)
+        assert flight.groundspeed < 0.5
+        assert flight.airspeed == pytest.approx(3.3, abs=0.75)
+    finally:
+        simulation.close()
 
 
 @pytest.mark.parametrize("scenario", ["vtol", "fixed-wing"])
@@ -312,6 +355,14 @@ def test_gazebo_takeoff_without_overturning(tmp_path, scenario):
         simulation.phase = "airborne"
         if scenario == "vtol":
             simulation.rc[2] = 1500
+            simulation.until(
+                lambda: (distance := simulation.latest.get("DISTANCE_SENSOR")) is not None
+                and distance.orientation == 25
+                and abs(distance.current_distance / 100 - simulation.pose["z"]) < 1.5,
+                15,
+                "downward rangefinder reading above the runway",
+                flight=True,
+            )
         simulation.hold(8 if scenario == "vtol" else 30)
         airborne = [row["pose"]["z"] for row in simulation.trace if row["phase"] == "airborne"]
         assert min(airborne) > 5, "Aircraft returned to ground after takeoff"
@@ -349,6 +400,7 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
         simulation.phase = "circuit"
         simulation.mode("AUTO")
         simulation.connection.mav.mission_set_current_send(1, 1, 1)
+        simulation.until(lambda: simulation.pose["z"] > 10, 90, "conventional lift-off", flight=True)
         simulation.until(
             lambda: simulation.latest.get("MISSION_CURRENT") is not None
             and simulation.latest["MISSION_CURRENT"].seq == landing_seq,
@@ -380,15 +432,14 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
             assert telemetry["EXTENDED_SYS_STATE"]["vtol_state"] == 4, "VTOL assistance during landing"
             assert telemetry["SERVO_OUTPUT_RAW"]["servo8_raw"] == 1000, "Rear lift motor running"
         rollout = [row["pose"] for row in simulation.trace if row["phase"] == "rollout"]
-        # Conservative strip inside the photographed asphalt (roughly N=-50
-        # to N=164), with about 5 m longitudinal margins, centred on its
-        # axis estimated from the photo: E = 0.8 - (N + 40) * 6.2 / 195
-        # (world X east, Y north).
+        # Pavement extends roughly from station -20 to +195, width ~15 m.
+        runway_yaw = math.radians(90 - float(simulation.home.split(",")[3]))
         for pose in rollout:
-            assert -45 < pose["y"] < 160, f"Outside runway length: {pose}"
-            assert abs(pose["x"] - (0.8 - (pose["y"] + 40) * 6.2 / 195)) < 6, f"Outside runway width: {pose}"
+            along = math.cos(runway_yaw) * pose["x"] + math.sin(runway_yaw) * pose["y"]
+            across = -math.sin(runway_yaw) * pose["x"] + math.cos(runway_yaw) * pose["y"]
+            assert 0 < along < 190, f"Outside runway length after the practice start line: {pose}"
+            assert abs(across) < 6, f"Outside runway width: {pose}"
             assert pose["z"] < 0.4, f"Bounced after touchdown: {pose}"
-            runway_yaw = math.pi / 2 + math.atan2(6.2, 195)
             yaw_error = math.atan2(math.sin(pose["yaw"] - runway_yaw), math.cos(pose["yaw"] - runway_yaw))
             assert abs(yaw_error) < math.radians(20), f"Lost runway heading during rollout: {pose}"
         assert abs(simulation.pose["roll"]) < math.radians(5)
@@ -409,7 +460,7 @@ def test_gazebo_servos_follow_position_commands(tmp_path):
     tree.write(model_path, encoding="utf-8", xml_declaration=True)
     try:
         simulation.launch(
-            ["gz", "sim", "-s", "-r", "-v", "2", str(ROOT / "simulation/worlds/paradise_vtol_payload_faruco.sdf")],
+            ["gz", "sim", "-s", "-r", "-v", "2", str(WORLD)],
             "gazebo",
         )
         simulation.until(lambda: len(simulation.joints) >= 13, 20, "joint-state publisher ready")

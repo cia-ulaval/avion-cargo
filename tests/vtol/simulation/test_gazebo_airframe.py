@@ -97,14 +97,39 @@ def test_tyres_are_below_the_body_and_steering_frame():
     assert min(body_bottoms) - min(wheel_bottoms) > 0.01
 
 
-def test_paradise_photo_has_one_ground_surface_at_the_visual_height():
+def test_paradise_collision_matches_the_visible_terrain_above_the_fallback():
     field = ET.parse(SIMULATION / "models/paradise_field/model.sdf").getroot()
     world = ET.parse(SIMULATION / "worlds/paradise_vtol_payload_faruco.sdf").getroot().find("world")
-    assert not field.findall(".//collision"), "The photo mesh must not duplicate the world ground"
+    visual_mesh = field.find(".//visual/geometry/mesh")
+    collision_mesh = field.find(".//collision/geometry/mesh")
+    assert visual_mesh is not None and collision_mesh is not None
+    assert visual_mesh.findtext("scale", "1 1 1") == collision_mesh.findtext("scale", "1 1 1")
+    model_path = SIMULATION / "models/paradise_field"
+    vertex_sets = []
+    for mesh in (visual_mesh, collision_mesh):
+        with (model_path / mesh.findtext("uri")).open() as file:
+            vertex_sets.append(np.array([tuple(map(float, line.split()[1:])) for line in file if line.startswith("v ")]))
+    visual_vertices, collision_vertices = vertex_sets
+    np.testing.assert_array_equal(visual_vertices, collision_vertices)
+
+    runway = field.find(".//collision[@name='runway_collision']")
+    center = transform(runway.findtext("pose"))[:3, 3]
+    half = np.array(runway.findtext("geometry/box/size").split(), dtype=float) / 2
+    on_slab = (np.abs(visual_vertices[:, :2] - center[:2]) <= half[:2]).all(axis=1)
+    assert on_slab.any()
+    assert (visual_vertices[on_slab, 2] == center[2] + half[2]).all()
+
+    with (model_path / collision_mesh.findtext("uri")).open() as file:
+        indices = np.array(
+            [[int(term.split("/")[0]) - 1 for term in line.split()[1:]] for line in file if line.startswith("f ")]
+        )
+    face_centers = collision_vertices[indices, :2].mean(axis=1)
+    assert not (np.abs(face_centers - center[:2]) < half[:2]).all(axis=1).any()
+
     grounds = [model for model in world.findall("model") if model.find(".//collision/geometry/plane") is not None]
     assert len(grounds) == 1
     ground_pose = transform(grounds[0].findtext("pose", "0 0 0 0 0 0"))
-    assert ground_pose[2, 3] == 0
+    assert ground_pose[2, 3] < collision_vertices[:, 2].min()
 
 
 def test_wing_lift_matches_the_recorded_trim_point_and_aircraft_weight():
