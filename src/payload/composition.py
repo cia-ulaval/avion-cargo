@@ -86,7 +86,9 @@ def build_payload_application(
             router,
             plane_peer_id=config.plane_peer_id,
         )
-        runtime = PayloadApplicationRuntime(plane_peer, distance_sensor)
+        runtime = PayloadApplicationRuntime(
+            plane_peer, distance_sensor, simulated_undock_confirmation_s=config.simulated_undock_confirmation_s
+        )
         return PayloadApplication(node, router, plane_peer, distance_sensor, runtime)
     except BaseException:
         if plane_peer is not None:
