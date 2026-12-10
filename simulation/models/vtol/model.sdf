@@ -152,14 +152,6 @@
                         <far>15000</far>
                     </clip>
                     <horizontal_fov>0.9801124751</horizontal_fov>
-                    <distortion>
-                        <k1>0.17302056</k1>
-                        <k2>-0.64690950</k2>
-                        <k3>0.82928460</k3>
-                        <p1>-0.00210671</p1>
-                        <p2>0.00108887</p2>
-                        <center>0.49125875 0.49342793</center>
-                    </distortion>
                     <lens>
                         <intrinsics>
                             <fx>599.85709968</fx>

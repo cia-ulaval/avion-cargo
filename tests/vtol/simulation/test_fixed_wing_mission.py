@@ -24,7 +24,7 @@ def leg(start, end):
     return math.hypot(north, east), math.atan2(east, north)
 
 
-@pytest.mark.parametrize("mission_path", sorted((SIMULATION / "missions").glob("paradise_fixed_wing*.waypoints")))
+@pytest.mark.parametrize("mission_path", sorted((SIMULATION / "missions").glob("paradise_*.waypoints")))
 def test_runway_approach_is_aligned_and_has_an_achievable_glide_slope(mission_path):
     rows = [line.split() for line in mission_path.read_text().splitlines()[1:] if line.strip()]
     navigation = [row for row in rows[1:] if int(row[3]) in (16, 21, 22)]
@@ -56,4 +56,49 @@ def test_runway_approach_is_aligned_and_has_an_achievable_glide_slope(mission_pa
     assert config["TECS_LAND_ARSPD"] * slope < config["TECS_SINK_MAX"]
     assert config["AIRSPEED_STALL"] < config["TECS_LAND_ARSPD"] < config["AIRSPEED_CRUISE"]
     for start, end in zip(navigation, navigation[1:]):
-        assert leg(start, end)[0] > 2 * config["WP_RADIUS"]
+        start_radius = float(start[5]) or config["WP_RADIUS"]
+        end_radius = float(end[5]) or config["WP_RADIUS"]
+        assert leg(start, end)[0] > start_radius + end_radius
+
+
+def test_advanced_intermediate_landing_and_takeoff_match_the_dlz():
+    path = SIMULATION / "missions/paradise_advanced.waypoints"
+    rows = [line.split() for line in path.read_text().splitlines()[1:]]
+    assert [int(row[0]) for row in rows] == list(range(len(rows)))
+    landing_index = next(index for index, row in enumerate(rows) if int(row[3]) == 17)
+    landing, takeoff = rows[landing_index : landing_index + 2]
+    assert [int(item[3]) for item in (rows[1], landing, takeoff, rows[-1])] == [22, 17, 84, 21]
+    assert landing[2] == takeoff[2] == "3"
+    assert landing[8:10] == takeoff[8:10]
+    assert 0 < float(landing[10]) < float(takeoff[10])
+
+    world = ET.parse(SIMULATION / "worlds/paradise_vtol_payload_faruco.sdf").getroot().find("world")
+    dlz = next(include for include in world.findall("include") if include.findtext("name") == "faruco_dlz")
+    east, north = map(float, dlz.findtext("pose").split()[:2])
+    distance, bearing = leg(rows[0], landing)
+    assert distance * math.sin(bearing) == pytest.approx(east, abs=0.3)
+    assert distance * math.cos(bearing) == pytest.approx(north, abs=0.3)
+
+
+def test_advanced_waypoints_trace_an_arc_from_the_runway_towards_the_dlz():
+    rows = [line.split() for line in (SIMULATION / "missions/paradise_advanced.waypoints").read_text().splitlines()[1:]]
+    home = rows[0]
+    entry = rows[2]
+    landing_index = next(index for index, row in enumerate(rows) if int(row[3]) == 17)
+    arc = rows[3 : landing_index - 2]
+    assert len(arc) == 10
+    entry_distance, runway_course = leg(home, entry)
+    assert entry_distance - float(entry[5]) > 121.92
+    for step, waypoint in enumerate(arc, start=1):
+        assert int(waypoint[3]) == 16
+        turn = math.radians(24 * step)
+        distance, course = leg(entry, waypoint)
+        assert distance == pytest.approx(2 * 114 * math.sin(turn / 2), abs=0.6)
+        assert math.remainder(course - runway_course, math.tau) == pytest.approx(-turn / 2, abs=0.01)
+
+    exit_point, approach, dlz = rows[landing_index - 2 : landing_index + 1]
+    _, exit_course = leg(exit_point, dlz)
+    tangent = runway_course - math.radians(240)
+    assert abs(math.remainder(leg(arc[-1], exit_point)[1] - tangent, math.tau)) < math.radians(4)
+    assert abs(math.remainder(exit_course - tangent, math.tau)) < math.radians(4)
+    assert math.remainder(leg(exit_point, approach)[1] - exit_course, math.tau) == pytest.approx(0, abs=0.01)

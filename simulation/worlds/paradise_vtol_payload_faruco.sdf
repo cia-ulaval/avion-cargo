@@ -99,7 +99,8 @@
         <include>
             <uri>model://payload</uri>
             <name>payload</name>
-            <pose>59.448 47.541 0.1 0 0 0</pose>
+            <!-- The mock deposit leaves the parked payload clear of the precision marker. -->
+            <pose>61.272 48.718 0.1 0 0 0</pose>
         </include>
 
         <include>

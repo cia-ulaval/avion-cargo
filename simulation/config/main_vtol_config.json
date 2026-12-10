@@ -4,7 +4,8 @@
       "id": 0,
       "use_picamera": false,
       "fps": 25,
-      "calibration_filepath": "../calibration/pi_camera_calibration.yaml",
+      "calibration_filepath": "../calibration/gazebo_vtol_camera.yaml",
+      "mount": {"translation_m": [0.214822, 0, 0.0337606]},
       "gz_simulation": {
         "topic_name": "/world/iris_runway/model/vtol/link/main_frame/sensor/downward_camera/image"
       }
