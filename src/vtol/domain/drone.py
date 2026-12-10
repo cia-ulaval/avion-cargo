@@ -132,6 +132,7 @@ class DroneStatus:
     position_timestamp_s: float | None = None
     landed_state_timestamp_s: float | None = None
     mode_since_monotonic_s: float | None = None
+    precision_target_acquired_at_s: float | None = None
 
     @property
     def connected(self) -> bool:
@@ -174,9 +175,35 @@ class Drone(ABC):
         """Poll nonblocking QuadPlane/RC preflight checks; true once ready."""
         raise NotImplementedError("This drone adapter does not support yaw control")
 
-    def request_mode(self, mode: DroneMode, *, expected_modes: tuple[DroneMode, ...] | None = None) -> bool:
+    def request_mode(
+        self,
+        mode: DroneMode,
+        *,
+        expected_modes: tuple[DroneMode, ...] | None = None,
+        expected_mission_seq: int | None = None,
+        expected_armed: bool | None = None,
+    ) -> bool:
         """Request a mode; its application must be confirmed through telemetry."""
         raise NotImplementedError("This drone adapter does not support mode changes")
+
+    def request_ground_mission_item(self, seq: int, *, expected_seq: int) -> bool:
+        """Select a mission item while disarmed on the ground in QLOITER."""
+        raise NotImplementedError("This drone adapter does not support mission item selection")
+
+    def request_ground_arm(self, armed: bool, *, expected_seq: int) -> bool:
+        """Request normal arming or disarming on the ground in QLOITER."""
+        raise NotImplementedError("This drone adapter does not support ground arming")
+
+    def request_precision_loiter(self, enabled: bool, *, expected_seq: int) -> bool:
+        """Set the flight controller's precision-loiter auxiliary function."""
+        raise NotImplementedError("This drone adapter does not support precision loiter")
+
+    def hold_qloiter_altitude(self, *, expected_seq: int) -> bool:
+        """Apply neutral throttle for the managed precision loiter, after checking RC configuration."""
+        raise NotImplementedError("This drone adapter does not support controlled hover throttle")
+
+    def release_qloiter_altitude(self) -> None:
+        """Release the throttle channel owned by the managed precision loiter."""
 
     def send_yaw_input(self, value: float) -> None:
         """Send a calibrated yaw stick input in [-1, 1], in GUIDED VTOL only."""

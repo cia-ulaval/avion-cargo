@@ -63,6 +63,8 @@ Les traits orange et rouge matérialisent le départ d'entraînement et le repè
 premier virage à **400 pi (121,92 m)**. Au nord de la piste se trouvent la charge
 et la DLZ d'entraînement, qui mesure 8 pi de côté et 4 mm d'épaisseur. Le détecteur
 est réglé pour le motif FArUco `FRACTAL_5L_6` de 1,780 m, mesuré hors marge blanche.
+Le scénario Advanced utilise la [calibration de la caméra Gazebo](calibration/gazebo_vtol_camera.yaml)
+avec la position du capteur dans le modèle VTOL.
 La position de la DLZ et les marquages officiels sont déterminés sur place.
 Le trait de départ reprend le schéma d'entraînement 2025. La distance du trait
 rouge correspond à la règle de premier virage Advanced 2027.
@@ -95,6 +97,107 @@ dans SITL, avec un GNSS à 5 Hz et 100 ms de latence.
 Avec un stockage SITL déjà utilisé, chargez `gazebo_vtol.parm` puis redémarrez
 SITL pour appliquer le type de Pitot simulé et son offset nul. Les paramètres
 enregistrés ont priorité sur les valeurs par défaut de `--add-param-file`.
+
+### Mission Advanced avec arrêt sur la DLZ
+
+Importez [paradise_advanced.waypoints](missions/paradise_advanced.waypoints) dans
+QGroundControl ou chargez le fichier avec MAVProxy. Le parcours utilise le scénario
+`compose-full-mission.yaml`. Les altitudes de navigation sont relatives au départ
+sur la piste. Le redécollage monte de 20 m au-dessus de la DLZ.
+
+| Items | Phase |
+| --- | --- |
+| 1–2 | Décollage conventionnel vers l'est et prolongement dans l'axe jusqu'à environ 225 m du départ. |
+| 3–12 | Dix waypoints tous les 24° sur un arc à gauche de 114 m de rayon, au nord de la piste. |
+| 13–14 | Sortie tangente vers le sud-ouest, alignée sur la DLZ. |
+| 15 | `Loiter Unlimited` à 7 m au-dessus de la DLZ (`27.9780703, -82.0250184`), suivi de `QLOITER` de précision puis du posé. |
+| 16–19 | Redécollage VTOL automatique à 20 m après le dépôt, transition et retour en avion. |
+| 20–23 | Mise en axe à l'ouest, finale et atterrissage conventionnel vers l'est. |
+
+Les points de l'arc de 240° sont espacés d'environ 47 m et directement visibles
+dans le plan QGroundControl. Leur rayon d'acceptation de 18 m permet à ArduPilot
+d'amorcer le virage vers le point suivant avant de passer sur le point courant.
+Le profil Advanced plafonne la commande de gaz au décollage à 70 % pour limiter
+l'accélération avant l'entrée dans l'arc.
+[Navigation entre waypoints dans ArduPlane](https://ardupilot.org/plane/docs/common-mavlink-mission-command-messages-mav_cmd.html#mav-cmd-nav-waypoint).
+
+L'item 15 est un stationnaire de mission. `Q_GUIDED_MODE=1` permet à ArduPilot
+de freiner et de rejoindre ce point en VTOL. Le compagnon transmet les mesures
+FArUco, active l'auxiliaire PrecLoiter et passe en `QLOITER` à l'approche du
+stationnaire. Il maintient les gaz au neutre pendant le centrage. Dans MAVProxy
+ou QGroundControl, `PLND: PrecLoiter enabled` et `PLND: Target Acquired`
+indiquent l'activation et l'acquisition de la cible.
+
+Une fois la cible acquise par ArduPilot et centrée à moins de 0,65 m pendant
+deux secondes, le compagnon demande `QLAND`. Le profil Advanced fixe les
+vitesses de descente à 0,65 m/s en hauteur et 0,25 m/s en finale, sous 4 m.
+Au-dessus de 3 m, le compagnon revient en `QLOITER` si ArduPilot perd le
+verrouillage ou si la vision reste muette pendant 1,5 s. Un `QLAND` sélectionné
+directement permet aussi d'observer la correction et termine la manœuvre au posé.
+[Missions AUTO QuadPlane](https://ardupilot.org/plane/docs/quadplane-auto-mode.html).
+
+Après le posé, l'arrêt et le désarmement sur la DLZ, `avion-vtol` demande le dépôt
+à `payload-1` par D3K. `avion-payload` accepte la demande, puis envoie le résultat
+simulé `ParkingCompleted` après 10 s. La maquette de la charge est garée à côté de
+la DLZ pour dégager le motif.
+
+Les 45 s commencent au posé confirmé. À l'échéance, si la confirmation du dépôt
+manque, le compagnon abandonne le dépôt et lance la reprise dès qu'ArduPilot est
+désarmé et que la télémétrie au sol est valide. Il demande `QLOITER`, sélectionne
+l'item 16, attend l'armement normal et rend la navigation à ArduPilot en `AUTO`.
+Le délai et l'identité du payload se règlent dans le
+[profil du compagnon](config/main_vtol_config.json). Pour tester le retour sans
+confirmation, gardez `avion-payload` arrêté pendant le vol. Le
+[profil du payload](config/main_payload_config.json) définit son délai de réponse.
+Les journaux `avion-vtol.log` et `avion-payload.log` se trouvent dans le répertoire
+`logs/simulation` horodaté affiché par le lanceur.
+
+Le lanceur `avion-vtol` charge ROS 2 Jazzy et utilise le Python de `.venv`.
+Pour lancer le compagnon seul depuis le conteneur déjà démarré, le script
+monté dans le dépôt est disponible directement.
+
+```bash
+docker compose exec dev bash docker/avion-vtol.sh
+```
+
+Avec les services démarrés séparément, lancez aussi le payload dans un autre
+terminal pour recevoir la confirmation.
+
+```bash
+docker compose exec dev .venv/bin/python -m payload.main --config simulation/config/main_payload_config.json
+```
+
+Le règlement SAE 2027 demande un déchargement en moins d'une minute et limite
+la mission complète à quatre minutes (p. 38–39). Les 45 s correspondent au délai
+choisi pour ce scénario.
+
+Pour sélectionner le plan et démarrer la première branche dans MAVProxy,
+attendez que le GPS et l'EKF soient prêts sur la piste.
+
+```text
+param load /workspace/avion-cargo/simulation/config/gazebo_vtol.parm
+param load /workspace/avion-cargo/simulation/config/gazebo_fixed_wing_landing.parm
+param load /workspace/avion-cargo/simulation/config/gazebo_advanced.parm
+wp load /workspace/avion-cargo/simulation/missions/paradise_advanced.waypoints
+rc 1 1500
+rc 2 1500
+rc 3 1000
+rc 4 1500
+mode FBWA
+wp set 1
+arm throttle
+mode AUTO
+```
+
+Pour reprendre manuellement depuis la DLZ après un posé et un désarmement
+confirmés en `QLAND`, sélectionnez l'item 16 avant de reprendre `AUTO`.
+
+```text
+mode QLOITER
+wp set 16
+arm throttle
+mode AUTO
+```
 
 ### Atterrir en avion sur la piste
 

@@ -96,6 +96,7 @@ def test_connect_accepts_only_autopilot_and_initializes_status_from_first_heartb
         mavlink2.MAVLINK_MSG_ID_SYS_STATUS: 1_000_000,
         mavlink2.MAVLINK_MSG_ID_GPS_RAW_INT: 500_000,
         mavlink2.MAVLINK_MSG_ID_GLOBAL_POSITION_INT: 100_000,
+        mavlink2.MAVLINK_MSG_ID_ATTITUDE: 100_000,
         mavlink2.MAVLINK_MSG_ID_MISSION_CURRENT: 1_000_000,
         mavlink2.MAVLINK_MSG_ID_EXTENDED_SYS_STATE: 500_000,
     }
@@ -166,12 +167,12 @@ def test_optional_link_discovers_late_autopilot_and_requests_streams_once(link):
     assert status.alt_m == 42
     assert (connection.target_system, connection.target_component) == (7, 1)
     requests = [message for message in connection.outgoing if message.get_type() == "COMMAND_LONG"]
-    assert len(requests) == 6
+    assert len(requests) == 7
     assert all((message.target_system, message.target_component) == (7, 1) for message in requests)
     connection.incoming.extend([heartbeat(system=8, mode=4), heartbeat(system=7)])
     assert drone.get_status().mode is DroneMode.LAND
     requests_before = [message for message in connection.outgoing if message.get_type() == "COMMAND_LONG"]
-    assert len(requests_before) == 6
+    assert requests_before == requests
 
     connection.incoming.extend([heartbeat(system=8, mode=4), heartbeat(system=7)])
 

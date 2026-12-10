@@ -239,8 +239,12 @@ def build_vtol_application(
         landing = MissionPrecisionLanding(
             lambda: build_landing_service(config.autolanding, use_simulated_cam=use_simulated_cam, drone=drone)
         )
+        dlz = config.mission.dlz_delivery
+        payload_peer = next(
+            (peer for peer in d3kble_application.payload_peers if dlz and peer.payload_id == dlz.payload_id), None
+        )
         mission_orchestrator = MissionOrchestrator(
-            observations.capture_mission_snapshot, MissionServices(landing, drone, config.mission)
+            observations.capture_mission_snapshot, MissionServices(landing, drone, config.mission, payload_peer)
         )
         runtime = VtolApplicationRuntime(
             flight_controller=flight_controller_runtime,

@@ -37,6 +37,7 @@ class DroneMavlinkBase(Drone):
         self._parameter_requests: dict[str, float] = {}
         self._yaw_telemetry_requested = False
         self._yaw_channel: int | None = None
+        self._qloiter_throttle_channel: int | None = None
         self._link_was_alive = False
         self._mission_execution_status = MissionExecutionStatus()
         self._hold_requested = False
@@ -104,6 +105,7 @@ class DroneMavlinkBase(Drone):
         with self._lock:
             try:
                 self.release_yaw_control()
+                self.release_qloiter_altitude()
             except Exception:
                 logger.exception("Could not release yaw override while closing the MAVLink transport")
                 self._yaw_channel = None
@@ -111,6 +113,7 @@ class DroneMavlinkBase(Drone):
             self.status.last_heartbeat_s = 0.0
             self.status.last_heartbeat_monotonic_s = None
             self.status.mode_since_monotonic_s = None
+            self.status.precision_target_acquired_at_s = None
             self.status.landed_state = LandedState.UNKNOWN
             self.status.landed_state_timestamp_s = None
             self.status.vtol_state = VtolState.UNKNOWN
@@ -257,7 +260,14 @@ class DroneMavlinkBase(Drone):
                 raise ValueError("RCMAP_YAW changed during active yaw control")
             return True
 
-    def request_mode(self, mode: DroneMode, *, expected_modes: tuple[DroneMode, ...] | None = None) -> bool:
+    def request_mode(
+        self,
+        mode: DroneMode,
+        *,
+        expected_modes: tuple[DroneMode, ...] | None = None,
+        expected_mission_seq: int | None = None,
+        expected_armed: bool | None = None,
+    ) -> bool:
         with self._lock:
             self._require_connected()
             # Drain newly received failsafe/mode heartbeats under the same lock
@@ -266,6 +276,10 @@ class DroneMavlinkBase(Drone):
             if not self.status.connected:
                 raise RuntimeError("Cannot change mode without a fresh autopilot heartbeat")
             if expected_modes is not None and self.status.mode not in expected_modes:
+                return False
+            if expected_mission_seq is not None and not self._mission_item_is_current(expected_mission_seq):
+                return False
+            if expected_armed is not None and self.status.armed != expected_armed:
                 return False
             name = "LOITERALTQLAND" if mode is DroneMode.LOITER_ALT_QLAND else mode.value
             mapping = self.connection.mode_mapping() or {}
@@ -285,6 +299,126 @@ class DroneMavlinkBase(Drone):
                 0,
             )
             return True
+
+    def _mission_item_is_current(self, seq: int) -> bool:
+        mission = self._mission_execution_status
+        updated = mission.last_updated_monotonic_s
+        return (
+            mission.current_item_seq == seq
+            and updated is not None
+            and 0 <= time.monotonic() - updated < self.status.heartbeat_timeout_s
+        )
+
+    def _can_command_on_ground(self, *, expected_seq: int, expected_armed: bool) -> bool:
+        self._require_connected()
+        self._update_status()
+        landed_at = self.status.landed_state_timestamp_s
+        return (
+            self.status.connected
+            and self.status.mode is DroneMode.QLOITER
+            and self.status.armed == expected_armed
+            and self.status.landed_state is LandedState.ON_GROUND
+            and landed_at is not None
+            and 0 <= time.monotonic() - landed_at < self.status.heartbeat_timeout_s
+            and self._mission_item_is_current(expected_seq)
+        )
+
+    def request_ground_mission_item(self, seq: int, *, expected_seq: int) -> bool:
+        with self._lock:
+            if not self._can_command_on_ground(expected_seq=expected_seq, expected_armed=False):
+                return False
+            self.connection.mav.mission_set_current_send(self._target_system, self._target_component, seq)
+            return True
+
+    def request_ground_arm(self, armed: bool, *, expected_seq: int) -> bool:
+        with self._lock:
+            if not self._can_command_on_ground(expected_seq=expected_seq, expected_armed=not armed):
+                return False
+            self.connection.mav.command_long_send(
+                self._target_system,
+                self._target_component,
+                mavlink2.MAV_CMD_COMPONENT_ARM_DISARM,
+                0,
+                int(armed),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+            return True
+
+    def request_precision_loiter(self, enabled: bool, *, expected_seq: int) -> bool:
+        with self._lock:
+            self._require_connected()
+            self._update_status()
+            if not self.status.connected or not self._mission_item_is_current(expected_seq):
+                return False
+            self.connection.mav.command_long_send(
+                self._target_system,
+                self._target_component,
+                mavlink2.MAV_CMD_DO_AUX_FUNCTION,
+                0,
+                39,  # ArduPilot auxiliary function for PrecLoiter.
+                2 if enabled else 0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+            return True
+
+    def hold_qloiter_altitude(self, *, expected_seq: int) -> bool:
+        with self._lock:
+            self._require_connected()
+            self._update_status()
+            if (
+                not self.status.connected
+                or not self.status.armed
+                or self.status.mode not in (DroneMode.AUTO, DroneMode.QLOITER, DroneMode.QLAND)
+                or not self._mission_item_is_current(expected_seq)
+            ):
+                return False
+            parameters = self._flight_parameters
+            for name in ("RCMAP_THROTTLE", "RC_OVERRIDE_TIME", "RC_OPTIONS", "MAV_GCS_SYSID", "SYSID_MYGCS"):
+                self._request_parameter(name)
+            gcs_id = parameters.get("MAV_GCS_SYSID", parameters.get("SYSID_MYGCS"))
+            channel = parameters.get("RCMAP_THROTTLE")
+            timeout, options = parameters.get("RC_OVERRIDE_TIME"), parameters.get("RC_OPTIONS")
+            if None in (gcs_id, channel, timeout, options):
+                return False
+            if not (1 <= channel <= 16 and channel == int(channel)) or not (
+                0 < timeout <= 1 and not int(options) & 2 and gcs_id == self.connection.source_system
+            ):
+                raise ValueError(
+                    "Precision loiter requires a mapped throttle and short RC overrides from the companion"
+                )
+            channel = int(channel)
+            names = (f"RC{channel}_MIN", f"RC{channel}_MAX")
+            for name in names:
+                self._request_parameter(name)
+            if any(name not in parameters for name in names):
+                return False
+            minimum, maximum = (parameters[name] for name in names)
+            if not 800 <= minimum < maximum <= 2200 or self._qloiter_throttle_channel not in (None, channel):
+                raise ValueError("Invalid or changed throttle calibration for precision loiter")
+            self._send_rc_override(channel, round((minimum + maximum) / 2))
+            self._qloiter_throttle_channel = channel
+            return True
+
+    def release_qloiter_altitude(self) -> None:
+        with self._lock:
+            channel = self._qloiter_throttle_channel
+            if channel is not None and self.connection is not None:
+                self._send_rc_override(channel, 0 if channel <= 8 else 65534)
+            self._qloiter_throttle_channel = None
+
+    def _send_rc_override(self, channel: int, pwm: int) -> None:
+        channels = [65535] * 18
+        channels[channel - 1] = pwm
+        self.connection.mav.rc_channels_override_send(self._target_system, self._target_component, *channels)
 
     def request_position_hold(self, position: HoldPosition) -> bool:
         with self._lock:
@@ -462,6 +596,11 @@ class DroneMavlinkBase(Drone):
             self.status.pitch_rad = float(message.pitch)
             self.status.yaw_rad = float(message.yaw)
             self.status.attitude_timestamp_s = time.monotonic()
+        elif message_type == "STATUSTEXT":
+            if message.text == "PLND: Target Acquired":
+                self.status.precision_target_acquired_at_s = time.monotonic()
+            elif message.text in ("PLND: Target Lost", "PrecLand: Target Lost", "PrecLand: Init Failed"):
+                self.status.precision_target_acquired_at_s = None
         elif message_type == "PARAM_VALUE":
             name = message.param_id
             if isinstance(name, bytes):
@@ -478,6 +617,9 @@ class DroneMavlinkBase(Drone):
         elif message_type == "COMMAND_ACK" and message.command == mavlink2.MAV_CMD_DO_SET_MODE:
             if message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS):
                 logger.error("Autopilot rejected mode change (MAV_RESULT={})", message.result)
+        elif message_type == "COMMAND_ACK" and message.command == mavlink2.MAV_CMD_DO_AUX_FUNCTION:
+            if message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS):
+                logger.error("Autopilot rejected precision loiter (MAV_RESULT={})", message.result)
         elif message_type == "COMMAND_ACK" and message.command == mavlink2.MAV_CMD_SET_MESSAGE_INTERVAL:
             if message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS):
                 logger.warning("Autopilot rejected a telemetry rate request (MAV_RESULT={})", message.result)
@@ -517,6 +659,7 @@ class DroneMavlinkBase(Drone):
             (mavlink2.MAVLINK_MSG_ID_SYS_STATUS, 1),
             (mavlink2.MAVLINK_MSG_ID_GPS_RAW_INT, 2),
             (mavlink2.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 10),
+            (mavlink2.MAVLINK_MSG_ID_ATTITUDE, 10),
             (mavlink2.MAVLINK_MSG_ID_MISSION_CURRENT, 1),
             (mavlink2.MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 2),
         ):

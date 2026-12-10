@@ -46,6 +46,7 @@ class IdleState(ExecutableMissionState):
         if (
             not input.landing_mode_active
             or not status.armed
+            or self.services.configuration.dlz_delivery is not None
             or input.fresh_landed_state(self.services.configuration.landed_status_timeout_s)
             not in (LandedState.IN_AIR, LandedState.LANDING)
         ):
