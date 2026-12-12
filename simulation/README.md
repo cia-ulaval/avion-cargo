@@ -21,15 +21,15 @@ Les modèles standards `runway`, `iris_with_gimbal` et `iris_with_standoffs` res
 
 ## Les fichiers de l'essai
 
-| Fichier | Utilisation |
-| --- | --- |
-| [worlds/runway_iris_faruco.sdf](worlds/runway_iris_faruco.sdf) | Monde Iris avec une cible FArUco au sol ; son nom interne reste `iris_runway`. |
-| [worlds/markers/faruco.png](worlds/markers/faruco.png) | Texture fractale à cinq niveaux, référencée par un chemin relatif. |
-| [models/gimbal_small_3d/model.sdf](models/gimbal_small_3d/model.sdf) | Caméra de 640 × 480 pixels, cadence demandée de 30 Hz et réglages optiques de l'essai. |
-| [config/gazebo_iris.parm](config/gazebo_iris.parm) | Paramètres du véhicule et de la nacelle pour SITL. |
-| [config/autolanding_iris_config.json](config/autolanding_iris_config.json) | Configuration d'Autolander pour le iris. |
-| [config/autolanding_vtol_config.json](config/autolanding_vtol_config.json) | Configuration d'Autolander pour le vtol. |
-| [calibration/pi_camera_calibration.yaml](calibration/pi_camera_calibration.yaml) | Calibration référencée lors de l'essai, conservée avec ses valeurs d'origine. |
+| Fichier                                                                         | Utilisation                                                                                |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [worlds/runway_iris_faruco.sdf](worlds/runway_iris_faruco.sdf)                   | Monde Iris avec une cible FArUco au sol ; son nom interne reste `iris_runway`.           |
+| [worlds/markers/faruco.png](worlds/markers/faruco.png)                           | Texture fractale à cinq niveaux, référencée par un chemin relatif.                     |
+| [models/gimbal_small_3d/model.sdf](models/gimbal_small_3d/model.sdf)             | Caméra de 640 × 480 pixels, cadence demandée de 30 Hz et réglages optiques de l'essai. |
+| [config/gazebo_iris.parm](config/gazebo_iris.parm)                               | Paramètres du véhicule et de la nacelle pour SITL.                                       |
+| [config/autolanding_iris_config.json](config/autolanding_iris_config.json)       | Configuration d'Autolander pour le iris.                                                   |
+| [config/autolanding_vtol_config.json](config/autolanding_vtol_config.json)       | Configuration d'Autolander pour le vtol.                                                   |
+| [calibration/pi_camera_calibration.yaml](calibration/pi_camera_calibration.yaml) | Calibration référencée lors de l'essai, conservée avec ses valeurs d'origine.          |
 
 Les sources et attributions des fichiers sont indiquées dans [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -105,14 +105,14 @@ QGroundControl ou chargez le fichier avec MAVProxy. Le parcours utilise le scén
 `compose-full-mission.yaml`. Les altitudes de navigation sont relatives au départ
 sur la piste. Le redécollage monte de 20 m au-dessus de la DLZ.
 
-| Items | Phase |
-| --- | --- |
-| 1–2 | Décollage conventionnel vers l'est et prolongement dans l'axe jusqu'à environ 225 m du départ. |
-| 3–12 | Dix waypoints tous les 24° sur un arc à gauche de 114 m de rayon, au nord de la piste. |
-| 13–14 | Sortie tangente vers le sud-ouest, alignée sur la DLZ. |
-| 15 | `Loiter Unlimited` à 7 m au-dessus de la DLZ (`27.9780703, -82.0250184`), suivi de `QLOITER` de précision puis du posé. |
-| 16–19 | Redécollage VTOL automatique à 20 m après le dépôt, transition et retour en avion. |
-| 20–23 | Mise en axe à l'ouest, finale et atterrissage conventionnel vers l'est. |
+| Items  | Phase                                                                                                                            |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| 1–2   | Décollage conventionnel vers l'est et prolongement dans l'axe jusqu'à environ 225 m du départ.                                |
+| 3–12  | Dix waypoints tous les 24° sur un arc à gauche de 114 m de rayon, au nord de la piste.                                         |
+| 13–14 | Sortie tangente vers le sud-ouest, alignée sur la DLZ.                                                                          |
+| 15     | `Loiter Unlimited` à 7 m au-dessus de la DLZ (`27.9780703, -82.0250184`), suivi de `QLOITER` de précision puis du posé. |
+| 16–19 | Redécollage VTOL automatique à 20 m après le dépôt, transition et retour en avion.                                          |
+| 20–23 | Mise en axe à l'ouest, finale et atterrissage conventionnel vers l'est.                                                         |
 
 Les points de l'arc de 240° sont espacés d'environ 47 m et directement visibles
 dans le plan QGroundControl. Leur rayon d'acceptation de 18 m permet à ArduPilot
@@ -127,6 +127,9 @@ FArUco, active l'auxiliaire PrecLoiter et passe en `QLOITER` à l'approche du
 stationnaire. Il maintient les gaz au neutre pendant le centrage. Dans MAVProxy
 ou QGroundControl, `PLND: PrecLoiter enabled` et `PLND: Target Acquired`
 indiquent l'activation et l'acquisition de la cible.
+Le profil Paradise attend que l'estimation GPS soit à moins de 1,25 m du
+centre de la DLZ avant de passer en `QLOITER`. Cela garde le motif plus près
+du centre de l'image lorsque le contrôleur prend le relais.
 
 Une fois la cible acquise par ArduPilot et centrée à moins de 0,65 m pendant
 deux secondes, le compagnon demande `QLAND`. Le profil Advanced fixe les
@@ -198,6 +201,158 @@ wp set 16
 arm throttle
 mode AUTO
 ```
+
+### Comparer les circuits Advanced chronométrés
+
+Les plans de livraison conservent le `Loiter Unlimited` en item 15, le
+redécollage VTOL en item 16 et l'arrivée conventionnelle dans le sens du
+décollage. Chargez les trois fichiers de paramètres du plan de référence,
+puis le complément du plan choisi, avant de charger les waypoints.
+
+| Plan QGroundControl                                                              | Dernier fichier SITL à charger                                                      | Temps mesuré | Distance horizontale | Distance 3D |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------: | -------------------: | ----------: |
+| [Référence](missions/paradise_advanced.waypoints)                               | [gazebo_advanced.parm](config/gazebo_advanced.parm)                                   |       250,9 s |              2 135 m |     2 182 m |
+| [Retour compact](missions/paradise_advanced_retour_compact.waypoints)             | [gazebo_advanced_retour_compact.parm](config/gazebo_advanced_retour_compact.parm)     |       212,6 s |              1 694 m |     1 736 m |
+| [Circuit VTOL bas](missions/paradise_advanced_circuit_compact_vtol_bas.waypoints) | [gazebo_advanced_vtol_bas.parm](config/gazebo_advanced_vtol_bas.parm)                 |       183,7 s |              1 426 m |     1 457 m |
+| [Livraison rapide](missions/paradise_advanced_livraison_rapide.waypoints)         | [gazebo_advanced_livraison_rapide.parm](config/gazebo_advanced_livraison_rapide.parm) |       177,4 s |              1 346 m |     1 381 m |
+
+#### Paramètres ArduPlane des quatre vols
+
+Les valeurs viennent de l'ordre de chargement des fichiers `.parm` et des
+valeurs par défaut du [firmware épinglé pour les essais](versions/ardupilot.version).
+
+| Paramètre                           | Référence | Retour compact | Circuit VTOL bas | Livraison rapide | Action                                                                         |
+| ------------------------------------ | ----------: | -------------: | ---------------: | ---------------: | ------------------------------------------------------------------------------ |
+| `TKOFF_THR_MAX` (%)                |          70 |             55 |               55 |               55 | Plafond des gaz au décollage conventionnel.                                   |
+| `TKOFF_ROTATE_SPD` (m/s)           |           0 |             13 |               13 |               13 | Seuil de vitesse air pour engager la rotation. Zéro désactive le seuil.      |
+| `STEER2SRV_DRTSPD` (m/s)           |           2 |              1 |                2 |                1 | Vitesse sol à partir de laquelle la commande de direction est limitée.       |
+| `STEER2SRV_DRTFCT` (° par m/s)    |          20 |             50 |               20 |               50 | Réduction du débattement autorisé par unité de vitesse au-dessus du seuil. |
+| `STEER2SRV_DRTMIN` (centi-degrés) |          50 |              0 |               50 |                0 | Minimum du débattement maximal après réduction.                             |
+| `NAVL1_PERIOD` (s)                 |          17 |             17 |               17 |               15 | Période de guidage latéral en mode avion.                                    |
+| `Q_PILOT_SPD_UP` (m/s)             |         2,5 |            2,5 |              2,5 |              3,2 | Limite de vitesse de montée utilisée au redécollage VTOL, item 16.          |
+| `Q_WP_SPD_DN` (m/s)                |        0,65 |           0,65 |             0,90 |             0,90 | Consigne de descente VTOL en hauteur.                                          |
+| `Q_LAND_FINAL_ALT` (m)             |           4 |              4 |                3 |              2,5 | Hauteur sous laquelle la descente finale utilise `Q_LAND_FINAL_SPD`.         |
+| `QYAW_MIN_HGT` (m)                 |           4 |              4 |                4 |              2,5 | Hauteur minimale au-dessus du marqueur pour corriger le lacet.                 |
+| `QYAW_FORWARD` (°)                |           0 |              0 |                0 |              180 | Décalage de lacet par rapport à l'axe du marqueur.                           |
+
+Le calcul de direction du Retour compact et de la Livraison rapide ramène
+la borne de commande automatique à zéro à 1,9 m/s. ArduPlane interpole la
+descente entre `Q_WP_SPD_DN` en hauteur et la vitesse finale commune de 0,25 m/s
+dans les 6 m au-dessus de `Q_LAND_FINAL_ALT`.
+[Référence des paramètres ArduPlane](https://ardupilot.org/plane/docs/parameters.html).
+
+`Q_WP_SPEED_UP` est un nom historique, inscrit à 250 dans les fichiers de
+base et à 320 dans le complément du Circuit VTOL bas. Le chargeur des
+fichiers par défaut du firmware épinglé ignore ce nom. Le paramètre actuel
+`Q_WP_SPD_UP` vaut 2,5 m/s dans les quatre essais. L'item 16 utilise
+`Q_PILOT_SPD_UP` pour la montée au redécollage.
+[Consigne de montée des waypoints VTOL](https://ardupilot.org/plane/docs/parameters.html#q-wp-spd-up-waypoint-climb-speed-target).
+
+#### Réglages dans les plans QGroundControl
+
+Les stations sont comptées sur l'axe de la piste depuis le repère de départ.
+Les hauteurs des waypoints sont relatives à l'origine, avec la hauteur de
+l'item 16 comptée depuis la position du redécollage.
+
+| Réglage du plan                                                                 | Référence            | Retour compact         | Circuit VTOL bas      | Livraison rapide      |
+| -------------------------------------------------------------------------------- | ---------------------- | ---------------------- | --------------------- | --------------------- |
+| Décollage avion, item 1 (tangage minimal / altitude cible)                      | 10° / 26 m            | 8° / 12 m             | 8° / 12 m            | 8° / 12 m            |
+| Prolongement dans l'axe, item 2 (station / altitude / rayon d'acceptation)       | +225 / 28 / 14 m       | +225 / 12 / 14 m       | +168 / 12 / 8 m       | +168 / 12 / 8 m       |
+| Arc aller, items 3 à 12 (rayon géométrique / altitudes / rayon d'acceptation) | 114 / 22–27 / 18 m    | 114 / 20–22 / 18 m    | 58 / 14–15 / 7 m     | 58 / 14–15 / 7 m     |
+| Approche DLZ, items 13 et 14 (altitudes / rayons d'acceptation)                  | 20 et 20 m / 8 et 12 m | 20 et 20 m / 8 et 12 m | 13 et 12 m / 7 et 7 m | 14 et 14 m / 2 et 7 m |
+| Distances des waypoints 13 et 14 au stationnaire                                 | 100 et 74 m            | 100 et 74 m            | 75 et 58 m            | 82 et 66 m            |
+| Stationnaire DLZ, item 15                                                        | 7 m                    | 7 m                    | 6,3 m                 | 6,3 m                 |
+| Hauteur de redécollage, item 16                                                 | 20 m                   | 20 m                   | 12 m                  | 10 m                  |
+| Retour avion avant la mise en axe (altitudes / rayon d'acceptation)              | 30–33 / 30 m          | 14–22 / 12 puis 9 m   | 12–16 / 12 puis 9 m  | 14–22 / 12 puis 9 m  |
+| Mise en axe (station / altitude / rayon d'acceptation)                           | −454 / 34 / 30 m      | −153 / 12 / 9 m       | −153 / 12 / 9 m      | −153 / 12 / 9 m      |
+| Dernier waypoint avant `NAV_LAND` (station / altitude / rayon d'acceptation)   | −255 / 20 / 30 m      | −85 / 9 / 12 m        | −85 / 9 / 12 m       | −85 / 9 / 12 m       |
+| Station de toucher visée par `NAV_LAND`                                       | +50 m                  | +53 m                  | +53 m                 | +53 m                 |
+
+Les quatre essais visent 15 m/s en croisière avion (`AIRSPEED_CRUISE`) et
+12 m/s en finale (`TECS_LAND_ARSPD`), avec `LAND_PITCH_DEG=3`,
+`WP_RADIUS=30` m, `Q_OPTIONS=1030` et `Q_ASSIST_SPEED=-1`. Ils utilisent aussi
+`Q_GUIDED_MODE=1`, `WP_LOITER_RAD=85` m et `PLND_XY_DIST_MAX=0.7` m pour
+l'approche DLZ. Le compagnon applique le rayon d'entrée en `QLOITER` de
+1,25 m. Le banc simule une confirmation de dépôt après 10 s, avec un délai
+d'abandon de 45 s. Le vent du monde Gazebo vient de l'est à 3,3 m/s.
+[Profil avion](config/gazebo_fixed_wing_landing.parm) ·
+[Profil Advanced](config/gazebo_advanced.parm) ·
+[Compagnon](config/main_vtol_config.json) · [Monde Gazebo](worlds/paradise_vtol_payload_faruco.sdf).
+
+Les trois premiers vols reçoivent une mesure de position de cible produite
+par le banc d'essai. La Livraison rapide utilise la caméra Gazebo à 12 Hz
+et le détecteur FArUco du compagnon. Cette chaîne fournit l'orientation
+nécessaire à l'alignement en lacet. Pour ce test à caméra, le délai
+d'expiration du heartbeat passe de 3 à 8 s afin de tolérer le rendu
+logiciel. Les temps mesurent chaque combinaison complète de trajectoire,
+réglages et données de guidage.
+[Banc d&#39;essai Gazebo et SITL](../tests/vtol/integration/test_gazebo_takeoff.py).
+
+#### Rejouer la Livraison rapide
+
+Depuis la racine du dépôt, lancez trois vols avec la caméra FArUco dans le
+conteneur de développement déjà démarré.
+
+```bash
+docker compose exec -T dev bash simulation/benchmark_livraison_rapide.sh 3
+```
+
+Chaque vol utilise une instance Gazebo isolée et une instance SITL avec
+un stockage de paramètres neuf. Le banc charge le plan et les quatre
+fichiers de paramètres dans l'ordre, puis attend le GPS et l'EKF au départ.
+Il utilise un domaine ROS distinct de la simulation QGC et simule la
+confirmation du dépôt 10 s après la demande sur l'horloge Gazebo.
+Le script conserve les journaux de tous les essais dans
+`logs/paradise-advanced-chrono/`. Toute trace complète figure dans les
+mesures par phase et le graphique. Le rapport indique quels vols ont
+été rejetés. Un écart de cap de 20° ou plus ou un franchissement des
+limites de roulage invalide l'essai.
+[Script de répétition](benchmark_livraison_rapide.sh).
+
+Dans le vol publié de **177,4 s**, l'avion franchit l'entrée du retour sur
+piste à **137,2 s**. La finale et le roulage occupent encore **40,3 s**.
+Pour comparer deux essais, utilisez l'horloge de simulation du premier
+mouvement à l'arrêt sur piste. Le délai avant le désarmement final et
+la cadence du simulateur font varier le temps mesuré à la montre.
+
+#### Rejouer un autre circuit Advanced
+
+Pour revenir au circuit de référence, rechargez les trois fichiers de base
+et `paradise_advanced.waypoints`.
+
+Le test opt-in suivant crée son instance Gazebo et ArduPlane dans un répertoire
+temporaire, avec ses propres ports. Exécutez-le depuis la racine du dépôt
+dans le conteneur de développement. Pour mesurer avec la caméra, chargez
+aussi l'environnement ROS 2 Jazzy et exportez `GAZEBO_ADVANCED_CAMERA=1`.
+
+```bash
+GAZEBO_SITL_TESTS=1 \
+GAZEBO_ADVANCED_MISSION=simulation/missions/paradise_advanced_retour_compact.waypoints \
+GAZEBO_ADVANCED_PARAMETERS=simulation/config/gazebo_advanced_retour_compact.parm \
+.venv/bin/python -m pytest \
+  --basetemp=/tmp/paradise-advanced-chrono \
+  'tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_advanced_lands_at_dlz_and_returns_to_runway[confirmed]'
+
+.venv/bin/python simulation/analyze_advanced.py --output logs/paradise-advanced-chrono/retour-compact-rejoue \
+  'Retour compact=/tmp/paradise-advanced-chrono/test_gazebo_advanced_lands_at_0/trace.json'
+```
+
+Le chronomètre suit Gazebo du premier mouvement sur la piste à l'arrêt
+après le retour. Il fournit les distances horizontales et 3D à partir
+des positions du modèle et chronomètre séparément la descente, la livraison,
+le redécollage, la finale et le roulage. Le test transmet la confirmation du
+dépôt 10 s après la demande sur l'horloge de simulation. Les conditions de
+vol se vérifient sur le tracé d'entraînement, avec le repère de 400 pi et le
+retour vers le trait orange. Les essais couvrent le cycle de livraison.
+La maquette de charge reste garée et la confirmation simule le dépôt.
+La référence XFLR5 et le modèle VTOL hors antennes D3K totalisent 1,590 kg.
+Les trois antennes D3K ajoutent 1 g chacune dans Gazebo, pour une masse
+simulée de 1,593 kg. Le plafond Advanced de 3,50 lb correspond à environ
+1,58757 kg. Les circuits servent à l'entraînement.
+[Bilan de masse XFLR5](config/real_plane_sim_aero_params/cog_inertia.png).
+La pesée avec la charge, sa séparation physique sur la DLZ et les limites
+de vol officielles restent à vérifier pour la compétition.
+[Règlement SAE Aero Design 2027, §§ 3.8, 3.9 et 8.4 à 8.11](https://www.saeaerodesign.com/cdsweb/reg/CompInfo.aspx?CompetitionID=4d57fab5-e997-4880-8ab2-526076c8c643).
 
 ### Atterrir en avion sur la piste
 
@@ -312,7 +467,7 @@ Pour intégrer une modification du Lua ou des sources ArduPilot, la pousser dans
 ce dépôt, actualiser le commit `ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version),
 puis exécuter `up --build --force-recreate -d dev`.
 Les paramètres, le protocole et l'installation sur un FC sont décrits dans le
-[guide d'alignement Lua](https://github.com/cia-ulaval/avion-cargo/wiki/Alignement-du-lacet-QLAND).
+[guide d&#39;alignement Lua](https://github.com/cia-ulaval/avion-cargo/wiki/Alignement-du-lacet-QLAND).
 
 Le profil tricopter vise une descente nominale de 20 m en moins de 45 secondes
 jusqu'au contact : 1,5 m/s en hauteur, ralentissement entre 14 et 8 m, puis

@@ -1,0 +1,12 @@
+# Paradise Field SITL, after gazebo_advanced.parm.
+TKOFF_THR_MAX        55
+TKOFF_ROTATE_SPD     13
+STEER2SRV_DRTSPD     1
+STEER2SRV_DRTFCT     50
+STEER2SRV_DRTMIN     0
+NAVL1_PERIOD         15
+Q_PILOT_SPD_UP       3.2
+Q_WP_SPD_DN          0.90
+Q_LAND_FINAL_ALT     2.5
+QYAW_MIN_HGT         2.5
+QYAW_FORWARD         180

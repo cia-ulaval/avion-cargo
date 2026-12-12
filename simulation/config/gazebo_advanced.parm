@@ -1,9 +1,19 @@
 # Load after gazebo_vtol.parm and gazebo_fixed_wing_landing.parm in SITL.
-# Disarm at the DLZ and resume only after the operator selects VTOL takeoff.
+# The companion resumes the mission after the deposit decision at the DLZ.
 MIS_OPTIONS          0
 MIS_RESTART          0
 # Limit climb-out acceleration before entering the outbound arc.
 TKOFF_THR_MAX        70
+# Restore the reference settings after the faster Advanced overlays.
+TKOFF_ROTATE_SPD      0
+NAVL1_PERIOD         17
+STEER2SRV_DRTSPD      2
+STEER2SRV_DRTFCT     20
+STEER2SRV_DRTMIN     50
+Q_PILOT_SPD_UP       2.5
+Q_WP_SPEED_UP       250
+QYAW_MIN_HGT          4
+QYAW_FORWARD          0
 # Enter the mission loiter in VTOL and settle above the marker.
 Q_GUIDED_MODE        1
 WP_LOITER_RAD        85

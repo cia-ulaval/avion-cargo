@@ -131,7 +131,8 @@ class VtolLandState(ExecutableMissionState):
             return
 
         if status.mode is DroneMode.AUTO:
-            dlz = HoldPosition(config.dlz_delivery.latitude_deg, config.dlz_delivery.longitude_deg, 0.0)
+            delivery = config.dlz_delivery
+            dlz = HoldPosition(delivery.latitude_deg, delivery.longitude_deg, 0.0)
             if self._qloiter_requested:
                 if now - self._mode_requested_at_s >= config.mode_change_timeout_s:
                     raise TimeoutError("Flight controller did not confirm precision QLOITER")
@@ -142,7 +143,7 @@ class VtolLandState(ExecutableMissionState):
                 and status.groundspeed_mps < 0.8
                 and abs(status.speed) < 0.45
                 and 4 <= status.relative_altitude <= 9
-                and dlz.horizontal_error_m(status) < 3
+                and dlz.horizontal_error_m(status) < delivery.precision_loiter_radius_m
             ):
                 await self._request_qloiter(input)
             return

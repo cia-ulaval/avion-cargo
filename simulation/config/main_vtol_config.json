@@ -40,6 +40,7 @@
       "latitude_deg": 27.9780703,
       "longitude_deg": -82.0250184,
       "ground_timeout_s": 45.0,
+      "precision_loiter_radius_m": 1.25,
       "payload_id": "payload-1"
     }
   },

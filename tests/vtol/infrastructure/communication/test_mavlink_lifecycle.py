@@ -331,6 +331,22 @@ def test_mission_observations_are_invalidated_when_heartbeat_expires(link):
     assert drone.status.vtol_state is VtolState.UNKNOWN
 
 
+def test_expired_heartbeat_allows_precision_landing_cleanup(link):
+    drone, connection, clock = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    drone._qloiter_throttle_channel = 3
+    drone._yaw_channel = 4
+    clock.now += 4.0
+    assert not drone.get_status().connected
+
+    drone.release_qloiter_altitude()
+    drone.release_yaw_control()
+    assert drone._qloiter_throttle_channel is None
+    assert drone._yaw_channel is None
+    assert all(message.get_type() != "RC_CHANNELS_OVERRIDE" for message in connection.outgoing)
+
+
 def test_close_resets_mission_execution_status(link):
     from types import SimpleNamespace
 

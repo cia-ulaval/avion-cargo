@@ -61,11 +61,12 @@ def test_runway_approach_is_aligned_and_has_an_achievable_glide_slope(mission_pa
         assert leg(start, end)[0] > start_radius + end_radius
 
 
-def test_advanced_intermediate_landing_and_takeoff_match_the_dlz():
-    path = SIMULATION / "missions/paradise_advanced.waypoints"
-    rows = [line.split() for line in path.read_text().splitlines()[1:]]
+@pytest.mark.parametrize("mission_path", sorted((SIMULATION / "missions").glob("paradise_advanced*.waypoints")))
+def test_advanced_intermediate_landing_and_takeoff_match_the_dlz(mission_path):
+    rows = [line.split() for line in mission_path.read_text().splitlines()[1:]]
     assert [int(row[0]) for row in rows] == list(range(len(rows)))
     landing_index = next(index for index, row in enumerate(rows) if int(row[3]) == 17)
+    assert landing_index == 15
     landing, takeoff = rows[landing_index : landing_index + 2]
     assert [int(item[3]) for item in (rows[1], landing, takeoff, rows[-1])] == [22, 17, 84, 21]
     assert landing[2] == takeoff[2] == "3"

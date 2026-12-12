@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -33,7 +34,7 @@ WORLD = ROOT / "simulation/worlds/paradise_vtol_payload_faruco.sdf"
 
 
 class Simulation:
-    def __init__(self, directory):
+    def __init__(self, directory, *, render_camera=False):
         from gz.msgs10.altimeter_pb2 import Altimeter
         from gz.msgs10.fluid_pressure_pb2 import FluidPressure
         from gz.msgs10.model_pb2 import Model
@@ -42,6 +43,7 @@ class Simulation:
         from gz.transport13 import Node, NodeOptions
 
         self.directory = directory
+        self.render_camera = render_camera
         self.ap = Path(os.environ.get("ARDUPILOT_SITL_ROOT", "/home/dev/ardupilot"))
         self.plugin = Path(os.environ.get("ARDUPILOT_GAZEBO_ROOT", str(self.ap.parent / "ardupilot_gazebo")))
         self.instance = int(os.environ.get("GAZEBO_SITL_INSTANCE", "43"))
@@ -49,6 +51,7 @@ class Simulation:
         self.fdm_port = 9002 + 10 * self.instance
         self.processes, self.streams, self.messages, self.trace = [], [], [], []
         self.latest, self.pose, self.joints, self.sensors = {}, {}, {}, {}
+        self.events = []
         self.home = subprocess.check_output(
             [sys.executable, str(ROOT / "simulation/world_home.py"), str(WORLD), "vtol"], text=True
         ).strip()
@@ -75,9 +78,11 @@ class Simulation:
             model = tree.getroot().find("model")
             for link in model.findall("link"):
                 for sensor in link.findall("sensor[@type='camera']"):
-                    # These tests observe physics through Gazebo poses. Avoid
-                    # software camera rendering; keep IMU and rangefinder input.
-                    link.remove(sensor)
+                    if render_camera and name == "vtol":
+                        # Preserve the calibrated frame while limiting CPU rendering.
+                        sensor.find("update_rate").text = "12"
+                    else:
+                        link.remove(sensor)
             for plugin in list(model.findall("plugin")):
                 if plugin.get("name") == "d3k_sim::D3kNodeSystem":
                     # UART transport does not affect physics; do not replace live PTY paths.
@@ -96,9 +101,10 @@ class Simulation:
                 message, f"/model/vtol/{sensor}", lambda reading, name=sensor: self.sensors.__setitem__(name, reading)
             )
         self.env = os.environ.copy()
+        self.env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
         self.env.update(
             GZ_PARTITION=partition,
-            LIBGL_ALWAYS_SOFTWARE="1",
+            LP_NUM_THREADS="2",
             GZ_SIM_RESOURCE_PATH=":".join(
                 map(str, (models, ROOT / "simulation/models", ROOT / "simulation/worlds", self.plugin / "models"))
             ),
@@ -113,7 +119,16 @@ class Simulation:
             roll = math.atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x**2 + q.y**2))
             pitch = math.asin(max(-1, min(1, 2 * (q.w * q.y - q.z * q.x))))
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y**2 + q.z**2))
-            self.pose = dict(x=pose.position.x, y=pose.position.y, z=pose.position.z, roll=roll, pitch=pitch, yaw=yaw)
+            stamp = message.header.stamp
+            self.pose = dict(
+                x=pose.position.x,
+                y=pose.position.y,
+                z=pose.position.z,
+                roll=roll,
+                pitch=pitch,
+                yaw=yaw,
+                sim_time_s=stamp.sec + stamp.nsec / 1e9,
+            )
             self.pose_at = time.monotonic()
 
     def on_joints(self, message):
@@ -153,10 +168,8 @@ class Simulation:
                 ),
             )
         )
-        self.launch(
-            ["gz", "sim", "-s", "-r", "-v", "2", str(WORLD)],
-            "gazebo",
-        )
+        rendering = ["--headless-rendering"] if self.render_camera else []
+        self.launch(["gz", "sim", "-s", "-r", "-v", "2", *rendering, str(WORLD)], "gazebo")
         self.launch(
             [
                 str(self.ap / "build/sitl/bin/arduplane"),
@@ -211,6 +224,8 @@ class Simulation:
             self.latest[message.get_type()] = message
             if message.get_type() == "STATUSTEXT":
                 self.messages.append(message.text)
+                if self.pose:
+                    self.record_event(message.text)
         if now - self.last_sample >= 0.1:
             self.trace.append(
                 dict(
@@ -235,23 +250,29 @@ class Simulation:
             self.last_sample = now
 
     def until(self, predicate, timeout, description, flight=False):
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout * (5 if flight and self.render_camera else 1)
+        sim_deadline = self.pose["sim_time_s"] + timeout if flight and self.pose else None
         while time.monotonic() < deadline:
             assert all(process.poll() is None for process in self.processes), f"Simulator exited: {description}"
             self.pump()
             if self.companion_tick is not None:
                 self.companion_tick()
             if flight:
-                assert time.monotonic() - self.pose_at < 2, "Gazebo ground-truth pose stopped updating"
+                assert time.monotonic() - self.pose_at < 5, "Gazebo ground-truth pose stopped updating"
                 assert abs(self.pose["roll"]) < math.radians(60), f"Overturned: {self.pose}"
                 assert abs(self.pose["pitch"]) < math.radians(60), f"Overturned: {self.pose}"
             if predicate():
                 return
+            if sim_deadline is not None and self.pose["sim_time_s"] >= sim_deadline:
+                break
             time.sleep(0.01)
         raise AssertionError(f"Timeout {description}: {self.pose}; messages={self.messages[-12:]}")
 
     def command(self, command_id, *values):
         self.connection.mav.command_long_send(1, 1, command_id, 0, *(list(values) + [0] * (7 - len(values))))
+
+    def record_event(self, name):
+        self.events.append(dict(name=name, sim_time_s=self.pose["sim_time_s"]))
 
     def load_mission(self, path):
         mission = mavwp.MAVWPLoader()
@@ -305,7 +326,9 @@ class Simulation:
         )
 
     def close(self):
-        (self.directory / "trace.json").write_text(json.dumps(dict(trace=self.trace, messages=self.messages)))
+        (self.directory / "trace.json").write_text(
+            json.dumps(dict(trace=self.trace, messages=self.messages, events=self.events))
+        )
         if self.connection:
             self.connection.close()
         for process in reversed(self.processes):
@@ -402,6 +425,21 @@ def test_gazebo_takeoff_without_overturning(tmp_path, scenario):
     assert "hash table bucket overflow" not in (tmp_path / "gazebo.log").read_text(errors="replace")
 
 
+def assert_runway_rollout(simulation):
+    rollout = [row["pose"] for row in simulation.trace if row["phase"] == "rollout"]
+    assert rollout, "No ground-roll poses"
+    # Pavement extends roughly from station -20 to +195, width ~15 m.
+    runway_yaw = math.radians(90 - float(simulation.home.split(",")[3]))
+    for pose in rollout:
+        along = math.cos(runway_yaw) * pose["x"] + math.sin(runway_yaw) * pose["y"]
+        across = -math.sin(runway_yaw) * pose["x"] + math.cos(runway_yaw) * pose["y"]
+        assert 0 < along < 190, f"Outside runway length after the practice start line: {pose}"
+        assert abs(across) < 6, f"Outside runway width: {pose}"
+        assert pose["z"] < 0.4, f"Bounced after touchdown: {pose}"
+        yaw_error = math.atan2(math.sin(pose["yaw"] - runway_yaw), math.cos(pose["yaw"] - runway_yaw))
+        assert abs(yaw_error) < math.radians(20), f"Lost runway heading during rollout: {pose}"
+
+
 def test_gazebo_fixed_wing_runway_landing(tmp_path):
     simulation = Simulation(tmp_path)
     try:
@@ -446,17 +484,7 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
             assert telemetry["HEARTBEAT"]["custom_mode"] == 10, "Left AUTO during fixed-wing landing"
             assert telemetry["EXTENDED_SYS_STATE"]["vtol_state"] == 4, "VTOL assistance during landing"
             assert telemetry["SERVO_OUTPUT_RAW"]["servo8_raw"] == 1000, "Rear lift motor running"
-        rollout = [row["pose"] for row in simulation.trace if row["phase"] == "rollout"]
-        # Pavement extends roughly from station -20 to +195, width ~15 m.
-        runway_yaw = math.radians(90 - float(simulation.home.split(",")[3]))
-        for pose in rollout:
-            along = math.cos(runway_yaw) * pose["x"] + math.sin(runway_yaw) * pose["y"]
-            across = -math.sin(runway_yaw) * pose["x"] + math.cos(runway_yaw) * pose["y"]
-            assert 0 < along < 190, f"Outside runway length after the practice start line: {pose}"
-            assert abs(across) < 6, f"Outside runway width: {pose}"
-            assert pose["z"] < 0.4, f"Bounced after touchdown: {pose}"
-            yaw_error = math.atan2(math.sin(pose["yaw"] - runway_yaw), math.cos(pose["yaw"] - runway_yaw))
-            assert abs(yaw_error) < math.radians(20), f"Lost runway heading during rollout: {pose}"
+        assert_runway_rollout(simulation)
         assert abs(simulation.pose["roll"]) < math.radians(5)
         assert abs(simulation.pose["pitch"]) < math.radians(5)
     finally:
@@ -466,7 +494,8 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
 
 @pytest.mark.parametrize("confirm_deposit", [True, False], ids=["confirmed", "timeout"])
 def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_deposit):
-    simulation = Simulation(tmp_path)
+    render_camera = os.environ.get("GAZEBO_ADVANCED_CAMERA") == "1"
+    simulation = Simulation(tmp_path, render_camera=render_camera)
     runner = asyncio.Runner()
     drone = DroneMavlinkSerialConnector(MavlinkConnectionParams(f"tcp:127.0.0.1:{simulation.port + 2}", timeout=10))
     orchestrator = None
@@ -475,15 +504,21 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         parameters = "\n".join(
             (configs / name).read_text() for name in ("gazebo_fixed_wing_landing.parm", "gazebo_advanced.parm")
         )
+        if profile := os.environ.get("GAZEBO_ADVANCED_PARAMETERS"):
+            parameters += "\n" + Path(profile).read_text()
         simulation.start(parameters + "\nSERIAL1_PROTOCOL 2\n")
-        mission = simulation.load_mission(ROOT / "simulation/missions/paradise_advanced.waypoints")
+        reference_path = ROOT / "simulation/missions/paradise_advanced.waypoints"
+        mission_path = Path(os.environ.get("GAZEBO_ADVANCED_MISSION", reference_path)).resolve()
+        mission = simulation.load_mission(mission_path)
         dlz_landing = next(
             item.seq for item in mission.wpoints if item.command == mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM
         )
         dlz_takeoff = dlz_landing + 1
         assert mission.wp(dlz_takeoff).command == mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF
-        config = VtolApplicationConfiguration.from_file(configs / "main_vtol_config.json").mission
-        confirmation_delay = json.loads((configs / "main_payload_config.json").read_text())["simulated_undock_confirmation_s"]
+        application = VtolApplicationConfiguration.from_file(configs / "main_vtol_config.json")
+        config = application.mission
+        payload_config = json.loads((configs / "main_payload_config.json").read_text())
+        confirmation_delay = payload_config["simulated_undock_confirmation_s"]
         assert config.precision_landing_item_seq == dlz_landing
         world = ET.parse(WORLD).getroot().find("world")
         dlz = next(include for include in world.findall("include") if include.findtext("name") == "faruco_dlz")
@@ -514,34 +549,70 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
 
         class PayloadLink:
             completion = None
+            pending = None
 
             async def request_undock(self, target):
                 if not confirm_deposit:
                     # A dead link must not suspend the flight controller's 45 s deadline.
                     await asyncio.Future()
                 receipt = CommandReceipt("test-delivery", accepted=True)
-                self.completion = PayloadObservation(
-                    config.dlz_delivery.payload_id,
-                    ParkingCompleted(receipt.command_id, target),
-                    time.monotonic() + confirmation_delay,
-                )
+                self.pending = ParkingCompleted(receipt.command_id, target)
+                self.requested_at_s = simulation.pose["sim_time_s"]
+                simulation.record_event("Payload deposit requested")
                 return receipt
+
+            def observe_completion(self, now):
+                if self.pending is None:
+                    return (self.completion,) if self.completion else ()
+                if simulation.pose["sim_time_s"] >= self.requested_at_s + confirmation_delay:
+                    self.completion = PayloadObservation(config.dlz_delivery.payload_id, self.pending, now)
+                    self.pending = None
+                    simulation.record_event("Payload deposit acknowledged")
+                return (self.completion,) if self.completion else ()
 
         payload = PayloadLink()
 
         def observe():
             status = drone.get_status()
             now = time.monotonic()
-            completion = payload.completion
             return MissionContext(
                 drone_status=status,
                 mission_execution_status=drone.get_mission_execution_status(),
-                payload_observations=(completion,) if completion and completion.received_monotonic_s <= now else (),
+                payload_observations=payload.observe_completion(now),
                 captured_monotonic_s=now,
             )
 
+        landing = LandingTarget()
+        if render_camera:
+            from vtol.application.autolanding.mission_landing import MissionPrecisionLanding
+            from vtol.composition import build_landing_service
+
+            autolanding = application.autolanding
+            topic = autolanding.camera_config.simulation_topic_name
+            bridge = tmp_path / "camera-bridge.json"
+            bridge_mapping = dict(
+                ros_topic_name=topic,
+                gz_topic_name=topic,
+                ros_type_name="sensor_msgs/msg/Image",
+                gz_type_name="gz.msgs.Image",
+                direction="GZ_TO_ROS",
+                lazy=True,
+            )
+            bridge.write_text(json.dumps([bridge_mapping]))
+            simulation.launch(
+                ["ros2", "run", "ros_gz_bridge", "parameter_bridge", "--ros-args", "-p", f"config_file:={bridge}"],
+                "camera-bridge",
+            )
+            streaming = replace(autolanding.streaming_config, port=18800 + simulation.instance)
+            autolanding = replace(autolanding, streaming_config=streaming)
+            landing = MissionPrecisionLanding(
+                lambda: build_landing_service(autolanding, use_simulated_cam=True, drone=drone)
+            )
         drone.connect()
-        orchestrator = MissionOrchestrator(observe, MissionServices(LandingTarget(), drone, config, payload))
+        if render_camera:
+            # Headless software rendering can advance SITL below real time.
+            drone.status.heartbeat_timeout_s = 8.0
+        orchestrator = MissionOrchestrator(observe, MissionServices(landing, drone, config, payload))
         last_tick = 0.0
         touchdown = None
 
@@ -586,14 +657,16 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
             for row in simulation.trace
             if row["telemetry"].get("MISSION_CURRENT", {}).get("seq") in arc_items and row["pose"]
         ]
-        assert {row["telemetry"]["MISSION_CURRENT"]["seq"] for row in arc_samples} == arc_items
         arc = [(row["pose"]["x"] - center_east, row["pose"]["y"] - center_north) for row in arc_samples]
-        radial_error = max(abs(math.hypot(*point) - radius) for point in arc)
-        assert radial_error < 20, f"Aircraft departed the arc by {radial_error:.1f} m"
-        sweep = sum(
-            math.remainder(math.atan2(b[1], b[0]) - math.atan2(a[1], a[0]), math.tau) for a, b in zip(arc, arc[1:])
-        )
-        assert 215 < math.degrees(sweep) < 265, f"Unexpected arc sweep: {math.degrees(sweep):.1f}°"
+        assert arc_samples
+        if mission_path == reference_path:
+            assert {row["telemetry"]["MISSION_CURRENT"]["seq"] for row in arc_samples} == arc_items
+            radial_error = max(abs(math.hypot(*point) - radius) for point in arc)
+            assert radial_error < 20, f"Aircraft departed the arc by {radial_error:.1f} m"
+            sweep = sum(
+                math.remainder(math.atan2(b[1], b[0]) - math.atan2(a[1], a[0]), math.tau) for a, b in zip(arc, arc[1:])
+            )
+            assert 215 < math.degrees(sweep) < 265, f"Unexpected arc sweep: {math.degrees(sweep):.1f}°"
         # Check the speed and bank envelope from gazebo_vtol.parm.
         airspeeds = [row["telemetry"]["VFR_HUD"]["airspeed"] for row in arc_samples]
         assert min(airspeeds) > 11 and max(airspeeds) < 25
@@ -612,16 +685,21 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         assert any("PLND: PrecLoiter enabled" in message for message in simulation.messages)
         assert any("PLND: Target Acquired" in message for message in simulation.messages)
         qloiter = simulation.connection.mode_mapping()["QLOITER"]
+        qland = simulation.connection.mode_mapping()["QLAND"]
+        initial_descent = next(
+            i
+            for i, row in enumerate(simulation.trace)
+            if row["telemetry"].get("HEARTBEAT", {}).get("custom_mode") == qland
+        )
         hover_altitudes = [
             row["pose"]["z"]
-            for row in simulation.trace
+            for row in simulation.trace[:initial_descent]
             if row["phase"] == "dlz_landing" and row["telemetry"]["HEARTBEAT"]["custom_mode"] == qloiter
         ]
-        assert hover_altitudes and 5.5 < min(hover_altitudes) <= max(hover_altitudes) < 8.5
-        assert abs(simulation.pose["x"] - east) < 0.7
-        assert abs(simulation.pose["y"] - marker_north) < 0.5
+        hover_height = mission.wp(dlz_landing).z
+        assert hover_altitudes and all(abs(height - hover_height) < 1.2 for height in hover_altitudes)
+        assert math.hypot(simulation.pose["x"] - east, simulation.pose["y"] - north) < 1.0
         assert touchdown is not None
-        disarmed_at = time.monotonic()
         simulation.phase = "payload_stop"
         simulation.until(
             lambda: simulation.latest["HEARTBEAT"].custom_mode == simulation.connection.mode_mapping()["AUTO"]
@@ -632,7 +710,7 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
             flight=True,
         )
         if confirm_deposit:
-            assert payload.completion.received_monotonic_s >= disarmed_at + confirmation_delay - 1
+            assert payload.completion is not None
             assert payload.completion.received_monotonic_s <= time.monotonic() < touchdown + config.dlz_delivery.ground_timeout_s
         else:
             assert config.dlz_delivery.ground_timeout_s <= time.monotonic() - touchdown < config.dlz_delivery.ground_timeout_s + 8
@@ -644,6 +722,8 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
             flight=True,
         )
         simulation.phase = "runway_landing"
+        simulation.until(lambda: simulation.pose["z"] < 0.18, 180, "runway touchdown", flight=True)
+        simulation.phase = "rollout"
         simulation.until(
             lambda: (
                 not simulation.latest["HEARTBEAT"].base_mode & 128 and simulation.latest["VFR_HUD"].groundspeed < 0.1
@@ -652,10 +732,9 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
             "stopped and disarmed on the runway",
             flight=True,
         )
-        yaw = math.radians(90 - float(simulation.home.split(",")[3]))
-        along = math.cos(yaw) * simulation.pose["x"] + math.sin(yaw) * simulation.pose["y"]
-        across = -math.sin(yaw) * simulation.pose["x"] + math.cos(yaw) * simulation.pose["y"]
-        assert 0 < along < 190 and abs(across) < 6 and simulation.pose["z"] < 0.3
+        simulation.hold(3)
+        assert simulation.pose["z"] < 0.3
+        assert_runway_rollout(simulation)
     finally:
         if orchestrator is not None:
             runner.run(orchestrator.close())

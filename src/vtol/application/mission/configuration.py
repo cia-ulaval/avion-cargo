@@ -13,6 +13,7 @@ class DlzDeliveryConfiguration:
     ground_timeout_s: float
     simulated_confirmation_s: float | None = 10.0
     payload_id: str | None = None
+    precision_loiter_radius_m: float = 3.0
 
     def __post_init__(self) -> None:
         HoldPosition(self.latitude_deg, self.longitude_deg, 0.0)
@@ -24,6 +25,9 @@ class DlzDeliveryConfiguration:
             raise ValueError("simulated_confirmation_s must be positive or null")
         if self.payload_id is not None and (not isinstance(self.payload_id, str) or not self.payload_id.strip()):
             raise ValueError("DLZ payload_id must be a non-empty string or null")
+        radius = self.precision_loiter_radius_m
+        if isinstance(radius, bool) or not isinstance(radius, (int, float)) or not isfinite(radius) or radius <= 0:
+            raise ValueError("precision_loiter_radius_m must be finite and positive")
 
 
 @dataclass(frozen=True, slots=True)

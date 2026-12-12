@@ -411,9 +411,13 @@ class DroneMavlinkBase(Drone):
     def release_qloiter_altitude(self) -> None:
         with self._lock:
             channel = self._qloiter_throttle_channel
-            if channel is not None and self.connection is not None:
-                self._send_rc_override(channel, 0 if channel <= 8 else 65534)
+            if channel is not None:
+                self._release_rc_override(channel)
             self._qloiter_throttle_channel = None
+
+    def _release_rc_override(self, channel: int) -> None:
+        if self.connection is not None and self._target_system is not None and self._target_component is not None:
+            self._send_rc_override(channel, 0 if channel <= 8 else 65534)
 
     def _send_rc_override(self, channel: int, pwm: int) -> None:
         channels = [65535] * 18
@@ -480,11 +484,7 @@ class DroneMavlinkBase(Drone):
         with self._lock:
             if self._yaw_channel is None:
                 return
-            if self.connection is not None:
-                channels = [65535] * 18
-                # MAVLink extension channels 9..18 have a different release sentinel.
-                channels[self._yaw_channel - 1] = 0 if self._yaw_channel <= 8 else 65534
-                self.connection.mav.rc_channels_override_send(self._target_system, self._target_component, *channels)
+            self._release_rc_override(self._yaw_channel)
             self._yaw_channel = None
 
     def _send_landing_target(
