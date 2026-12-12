@@ -288,26 +288,100 @@ logiciel. Les temps mesurent chaque combinaison complète de trajectoire,
 réglages et données de guidage.
 [Banc d&#39;essai Gazebo et SITL](../tests/vtol/integration/test_gazebo_takeoff.py).
 
-#### Rejouer la Livraison rapide
+#### Comparer les circuits Advanced
 
-Depuis la racine du dépôt, lancez trois vols avec la caméra FArUco dans le
-conteneur de développement déjà démarré.
+Le [banc de simulation](benchmark_gazebo_missions.sh) lance un seul profil ou compare
+plusieurs profils dans les mêmes conditions. Depuis la racine du dépôt, avec
+le conteneur de développement démarré, ouvrez le menu et entrez par exemple
+`1 2` pour comparer Livraison rapide et Retour compact.
 
 ```bash
-docker compose exec -T dev bash simulation/benchmark_livraison_rapide.sh 3
+docker compose exec dev bash simulation/benchmark_gazebo_missions.sh --interactive
 ```
 
-Chaque vol utilise une instance Gazebo isolée et une instance SITL avec
-un stockage de paramètres neuf. Le banc charge le plan et les quatre
-fichiers de paramètres dans l'ordre, puis attend le GPS et l'EKF au départ.
-Il utilise un domaine ROS distinct de la simulation QGC et simule la
-confirmation du dépôt 10 s après la demande sur l'horloge Gazebo.
-Le script conserve les journaux de tous les essais dans
-`logs/paradise-advanced-chrono/`. Toute trace complète figure dans les
-mesures par phase et le graphique. Le rapport indique quels vols ont
-été rejetés. Un écart de cap de 20° ou plus ou un franchissement des
-limites de roulage invalide l'essai.
-[Script de répétition](benchmark_livraison_rapide.sh).
+Si le service est arrêté et que son image et son environnement Python sont
+déjà préparés, le menu fonctionne aussi dans un conteneur éphémère.
+
+```bash
+docker compose run --rm --no-deps --entrypoint bash dev simulation/benchmark_gazebo_missions.sh --interactive
+```
+
+Pour automatiser les essais, indiquez les profils et le nombre de vols **par
+profil**. La deuxième commande ci-dessous lance six vols au total.
+
+```bash
+# Cinq vols de Livraison rapide
+docker compose exec -T dev bash simulation/benchmark_gazebo_missions.sh livraison-rapide -n 5
+
+# Trois vols de chaque profil, avec la caméra FArUco
+docker compose exec -T dev bash simulation/benchmark_gazebo_missions.sh livraison-rapide retour-compact -n 3
+
+# Deux vols par profil sans rendu caméra, sans confirmation de dépôt
+docker compose exec -T dev bash simulation/benchmark_gazebo_missions.sh --all -n 2 --guidance pose --deposit timeout
+
+# Vérifier les fichiers et l'ordre de passage sans démarrer Gazebo
+bash simulation/benchmark_gazebo_missions.sh reference vtol-bas -n 2 --dry-run
+```
+
+- `--list` affiche les quatre profils. `--all` les sélectionne tous. Le banc
+  exécute les vols en série et inverse l'ordre des profils à chaque tour.
+  Chaque vol a sa propre instance Gazebo et un stockage SITL neuf.
+- `-n` ou `--runs` fixe le nombre d'essais par profil, trois par défaut.
+  Un vol rejeté compte comme un essai et reste dans le rapport.
+- `--guidance camera` utilise la caméra Gazebo à 12 Hz et FArUco par défaut.
+  `--guidance pose` remplace la détection par la pose simulée. Le réglage
+  choisi s'applique à toute la campagne. Pour reproduire les trois premiers
+  vols du tableau historique, utilisez `pose`.
+- `--deposit confirmed` simule par défaut la confirmation après 10 s sur
+  l'horloge Gazebo. `--deposit timeout` teste la reprise sans réponse de
+  la charge. Le délai d'abandon du compagnon utilise son horloge monotone.
+- Pour tester un autre fichier de paramètres, passez `--parameters chemin.parm`
+  avec un seul profil. Il remplace le complément chargé après les trois
+  fichiers de base. Le profil `reference` utilise seulement les fichiers de base.
+- La commande historique `bash simulation/benchmark_livraison_rapide.sh 3`
+  conserve le guidage caméra et accepte toujours `GAZEBO_ADVANCED_PARAMETERS`.
+  Les deux scripts acceptent les nouvelles options. Pour changer de domaine
+  ROS, réglez `GAZEBO_BENCHMARK_ROS_DOMAIN_ID` (74 par défaut).
+
+#### Lire les résultats
+
+Chaque campagne crée un dossier unique sous `logs/paradise-advanced-chrono/`
+ou sous le dossier parent choisi avec `--output`. Le terminal affiche son chemin.
+Le premier profil indiqué sert de référence pour les différences de médiane.
+Le terminal rappelle le temps réel écoulé chaque minute. Les graphiques
+utilisent le temps simulé, du début du roulage à l'arrêt au retour.
+
+| Fichier | Contenu |
+| --- | --- |
+| `campagne.json` | Profils, nombre d'essais, guidage, dépôt et fichiers utilisés pour lancer les vols. |
+| `essais.csv` | Verdict pytest, bilan, motif, mesures et chemins vers le journal et la trace de chaque essai. |
+| `synthese.csv` | Validations, taux de réussite, temps moyen, médiane, écart-type, extrêmes et écart au premier profil. |
+| `synthese.png` | Réussite, temps simulé, précision sur la DLZ et écart de cap maximal au roulage. |
+| `comparatif.png` | Durée par phase et trajectoire de chaque vol mesurable. |
+| `roulage.png` | Trajectoire au sol et évolution de l'écart de cap entre le toucher et l'arrêt. Les pointillés indiquent les limites de 6 m et 20°. |
+| `mesures.json`, `sections.csv`, `trajectoire_*.csv` | Mesures détaillées, chronologie et coordonnées des vols mesurables. |
+
+Les statistiques de performance utilisent uniquement les vols validés par
+pytest avec une trace exploitable. Le dénominateur du taux de réussite
+comprend tous les essais. Les graphiques conservent les vols rejetés lorsque
+leur trace est complète. Les graphiques détaillés sont paginés par dix vols.
+Un écart de cap de 20° ou plus ou un franchissement des limites de roulage
+invalide toujours le vol. Les journaux restent accessibles dans
+`<profil>/essai-N/`, y compris quand l'analyse échoue.
+
+Le code de sortie est `0` si tous les essais sont validés et mesurés, `1` si
+un essai est rejeté, incomplet ou en erreur, `2` en cas de problème de
+configuration ou de lancement du banc et `130` pour une interruption clavier.
+
+Pour régénérer les graphiques sans relancer Gazebo, passez à `--replay` le
+dossier de la campagne. La relecture crée un dossier distinct et accepte
+aussi les anciennes campagnes `livraison-rapide.*`. Elle conserve le verdict
+des vols d'origine. Dans le conteneur, remplacez `comparaison.XXXXXXXX`
+par le nom affiché à la fin du benchmark.
+
+```bash
+bash simulation/benchmark_gazebo_missions.sh --replay logs/paradise-advanced-chrono/comparaison.XXXXXXXX
+```
 
 Dans le vol publié de **177,4 s**, l'avion franchit l'entrée du retour sur
 piste à **137,2 s**. La finale et le roulage occupent encore **40,3 s**.
@@ -315,10 +389,7 @@ Pour comparer deux essais, utilisez l'horloge de simulation du premier
 mouvement à l'arrêt sur piste. Le délai avant le désarmement final et
 la cadence du simulateur font varier le temps mesuré à la montre.
 
-#### Rejouer un autre circuit Advanced
-
-Pour revenir au circuit de référence, rechargez les trois fichiers de base
-et `paradise_advanced.waypoints`.
+#### Exécuter directement le test Gazebo et analyser une trace
 
 Le test opt-in suivant crée son instance Gazebo et ArduPlane dans un répertoire
 temporaire, avec ses propres ports. Exécutez-le depuis la racine du dépôt
@@ -333,8 +404,8 @@ GAZEBO_ADVANCED_PARAMETERS=simulation/config/gazebo_advanced_retour_compact.parm
   --basetemp=/tmp/paradise-advanced-chrono \
   'tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_advanced_lands_at_dlz_and_returns_to_runway[confirmed]'
 
-.venv/bin/python simulation/analyze_advanced.py --output logs/paradise-advanced-chrono/retour-compact-rejoue \
-  'Retour compact=/tmp/paradise-advanced-chrono/test_gazebo_advanced_lands_at_0/trace.json'
+.venv/bin/python simulation/analyze_gazebo_trace.py --output logs/paradise-advanced-chrono/retour-compact-rejoue \
+  "Retour compact=$(find /tmp/paradise-advanced-chrono -name trace.json -print -quit)"
 ```
 
 Le chronomètre suit Gazebo du premier mouvement sur la piste à l'arrêt

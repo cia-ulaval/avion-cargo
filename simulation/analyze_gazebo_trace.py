@@ -6,7 +6,9 @@ import gzip
 import json
 import math
 import sys
+import zlib
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -18,6 +20,12 @@ TURN_BOUNDARY_M = 121.92
 DLZ_HALF_WIDTH_M = 8 * 0.3048 / 2
 # Allow for contact-solver clearance and pose sampling around touchdown.
 CONTACT_CLEARANCE_M = 0.025
+
+
+class Flight(NamedTuple):
+    sections: list[dict]
+    metrics: dict
+    path: np.ndarray
 
 
 def wheel_geometry():
@@ -33,7 +41,7 @@ def wheel_geometry():
             yield offset, radius
 
 
-def first_sustained(t, condition, after, seconds=0):
+def first_sustained(t, condition, after, seconds=0, *, event):
     start = None
     for i in range(after, len(t)):
         if not condition[i]:
@@ -43,27 +51,36 @@ def first_sustained(t, condition, after, seconds=0):
             start = i
         if t[i] - t[start] >= seconds:
             return start
-    raise ValueError("Required mission event missing from trace")
+    raise ValueError(f"Événement absent de la trace ({event})")
 
 
 def analyze(trace_path):
-    contents = trace_path.read_bytes()
-    if trace_path.suffix == ".gz":
-        contents = gzip.decompress(contents)
-    data = json.loads(contents)
+    try:
+        opener = gzip.open if trace_path.suffix == ".gz" else open
+        with opener(trace_path, "rt", encoding="utf-8") as stream:
+            return analyze_flight(json.load(stream))
+    except (OSError, EOFError, zlib.error, KeyError, TypeError, AttributeError, IndexError, OverflowError) as error:
+        raise ValueError(f"Trace illisible ou incomplète ({error})") from error
+
+
+def analyze_flight(data):
     samples = {}
     for row in data["trace"]:
         pose, telemetry = row["pose"], row["telemetry"]
         if pose and "GLOBAL_POSITION_INT" in telemetry and "HEARTBEAT" in telemetry:
-            time_s = pose.get("sim_time_s", telemetry["GLOBAL_POSITION_INT"]["time_boot_ms"] / 1000)
+            time_s = pose.get("sim_time_s")
+            if time_s is None:
+                time_s = telemetry["GLOBAL_POSITION_INT"]["time_boot_ms"] / 1000
             samples[time_s] = row
     t = np.array(sorted(samples))
     if len(t) < 10:
-        raise ValueError("Too few Gazebo poses")
-    rows = [samples[time_s] for time_s in t] "pitch", "yaw")}
+        raise ValueError("Moins de dix poses Gazebo utilisables")
+    rows = [samples[time_s] for time_s in t]
+    pose = {field: np.array([row["pose"][field] for row in rows]) for field in ("x", "y", "z", "roll", "pitch", "yaw")}
+    if not all(np.isfinite(values).all() for values in (t, *pose.values())):
+        raise ValueError("Horodatage ou pose Gazebo non fini")
 
     def mav(message, field, missing=-1):
-    pose = {field: np.array([row["pose"][field] for row in rows]) for field in ("x", "y", "z", "roll",
         return np.array([row["telemetry"].get(message, {}).get(field, missing) for row in rows])
 
     world = ET.parse(SIMULATION / "worlds/paradise_vtol_payload_faruco.sdf").getroot().find("world")
@@ -101,21 +118,22 @@ def analyze(trace_path):
     armed = mav("HEARTBEAT", "base_mode", missing=0) & 128 != 0
     seq = mav("MISSION_CURRENT", "seq")
     vtol_state = mav("EXTENDED_SYS_STATE", "vtol_state")
-    start = first_sustained(t, (mode == 10) & armed & grounded & (v_along >= 0.2), 0, 0.35)
-    lift = first_sustained(t, ~grounded, start, 0.4)
-    boundary = first_sustained(t, along >= TURN_BOUNDARY_M, lift)
-    loiter = first_sustained(t, seq == 15, boundary)
-    qloiter = first_sustained(t, mode == 19, loiter)
-    qland = first_sustained(t, mode == 20, qloiter)
-    center_turn = first_sustained(t, (speed > 8) & (np.abs(np.arctan2(v_across, v_along)) > math.radians(6)), lift, 0.6)
-    dlz_touch = first_sustained(t, grounded & (dlz_error < 2), qland, 0.3)
-    dlz_stop = first_sustained(t, grounded & (speed < 0.15), dlz_touch, 0.8)
-    depart = first_sustained(t, ~grounded & (dlz_error < 3), dlz_stop, 0.5)
-    fixed_wing = first_sustained(t, (vtol_state == 4) & (seq > 16), depart, 0.5)
-    touchdown = first_sustained(t, grounded, fixed_wing, 0.15)
-    finish = first_sustained(t, grounded & (speed < 0.15), touchdown, 3)
+    start = first_sustained(t, (mode == 10) & armed & grounded & (v_along >= 0.2), 0, 0.35, event="roulage")
+    lift = first_sustained(t, ~grounded, start, 0.4, event="envol")
+    boundary = first_sustained(t, along >= TURN_BOUNDARY_M, lift, event="passage des 400 pi")
+    loiter = first_sustained(t, seq == 15, boundary, event="approche DLZ")
+    qloiter = first_sustained(t, mode == 19, loiter, event="QLOITER")
+    qland = first_sustained(t, mode == 20, qloiter, event="QLAND")
+    turning = (speed > 8) & (np.abs(np.arctan2(v_across, v_along)) > math.radians(6))
+    center_turn = first_sustained(t, turning, lift, 0.6, event="virage")
+    dlz_touch = first_sustained(t, grounded & (dlz_error < 2), qland, 0.3, event="posé DLZ")
+    dlz_stop = first_sustained(t, grounded & (speed < 0.15), dlz_touch, 0.8, event="arrêt DLZ")
+    depart = first_sustained(t, ~grounded & (dlz_error < 3), dlz_stop, 0.5, event="redécollage")
+    fixed_wing = first_sustained(t, (vtol_state == 4) & (seq > 16), depart, 0.5, event="retour en avion")
+    touchdown = first_sustained(t, grounded, fixed_wing, 0.15, event="toucher de piste")
+    finish = first_sustained(t, grounded & (speed < 0.15), touchdown, 3, event="arrêt sur piste")
     disarmed = np.flatnonzero(~armed[finish:])
-    final_waypoint = first_sustained(t, seq == max(seq), fixed_wing)
+    final_waypoint = first_sustained(t, seq == max(seq), fixed_wing, event="dernier waypoint")
 
     # The 2025 SAE drawing shows entry over the north runway edge extended
     # westward from the orange line. Match the eastbound practice layout.
@@ -123,13 +141,13 @@ def analyze(trace_path):
     southbound_crossings = np.flatnonzero((across[:-1] > north_edge) & (across[1:] <= north_edge) & (along[1:] < 0)) + 1
     crossings = southbound_crossings[(southbound_crossings >= fixed_wing) & (southbound_crossings < touchdown)]
     if not len(crossings):
-        raise ValueError("No north-to-south RTB entry over the practice boundary")
+        raise ValueError("Entrée de retour sur piste absente")
     rtb_entry = crossings[-1]
-    orange = first_sustained(t, along >= 0, rtb_entry)
+    orange = first_sustained(t, along >= 0, rtb_entry, event="trait orange")
 
     def event(name):
         stamp = next((item["sim_time_s"] for item in data.get("events", []) if item["name"] == name), None)
-        return None if stamp is None else stamp - t[start]
+        return None if stamp is None else float(stamp - t[start])
 
     horizontal = np.r_[0, np.cumsum(np.hypot(np.diff(east), np.diff(north)))]
     distance_3d = np.r_[0, np.cumsum(np.sqrt(np.diff(east) ** 2 + np.diff(north) ** 2 + np.diff(height) ** 2))]
@@ -171,7 +189,7 @@ def analyze(trace_path):
     conventional[takeoff_roll] = conventional[rtb] = True
     takeoff_angles, rtb_angles = [], []
     for side, channel in (("left", 6), ("right", 5)):
-        tilted = np.array([row["joints"].get(f"{side}_tilt_joint", {}).get("position", np.nan) for row in rows])
+        tilted = np.array([row.get("joints", {}).get(f"{side}_tilt_joint", {}).get("position", np.nan) for row in rows])
         # Both tilt joints use the negative body-Y axis; apply body pitch and roll.
         angle = np.arcsin(np.clip(np.sin(tilted) * cos_r * cos_p - np.cos(tilted) * sin_p, -1, 1))
         powered = (mav("SERVO_OUTPUT_RAW", f"servo{channel}_raw") > 1000) & np.isfinite(angle)
@@ -180,18 +198,20 @@ def analyze(trace_path):
             if len(samples):
                 values.append(float(np.degrees(np.max(samples))))
 
-    # Preserve the plane coordinates so the measured flight can be inspected.
+    # Wrap the heading relative to the runway before taking the absolute deviation.
+    yaw_error = np.degrees(np.abs((yaw + np.pi) % (2 * np.pi) - np.pi))
     path = np.column_stack(
         (
             t[start : finish + 1] - t[start],
             along[start : finish + 1],
             across[start : finish + 1],
             height[start : finish + 1],
+            yaw_error[start : finish + 1],
         )
     )
     runway_margin = RUNWAY_WIDTH_M / 2 - np.max(np.abs(gear_across[:, final_roll]))
     outbound_margin = RUNWAY_WIDTH_M / 2 - np.max(np.abs(gear_across[:, takeoff_roll]))
-    ground_yaw_error = np.degrees(np.abs((yaw[final_roll] + np.pi) % (2 * np.pi) - np.pi))
+    ground_yaw_error = yaw_error[final_roll]
     contact_groundspeed = float(speed[touchdown])
     wheel_east = gear_along[:, dlz_stop] * math.cos(runway_yaw) - gear_across[:, dlz_stop] * math.sin(runway_yaw)
     wheel_north = gear_along[:, dlz_stop] * math.sin(runway_yaw) + gear_across[:, dlz_stop] * math.cos(runway_yaw)
@@ -242,10 +262,10 @@ def analyze(trace_path):
             and np.max(gear_along[:, final_roll]) < RUNWAY_END_M
         ),
         arrêt_à_désarmement_s=float(t[finish + disarmed[0]] - t[finish]) if len(disarmed) else None,
-        perte_poussée_vtol=any("Potential VTOL Thrust Loss" in line for line in data["messages"]),
+        perte_poussée_vtol=any("Potential VTOL Thrust Loss" in line for line in data.get("messages", [])),
         vol_max_4_min=bool(t[finish] - t[start] < 240),
     )
-    return sections, metrics, path
+    return Flight(sections, metrics, path)
 
 
 def plot_results(results, destination):
@@ -255,7 +275,10 @@ def plot_results(results, destination):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
 
-    fig, (times, map_view) = plt.subplots(1, 2, figsize=(14, 6), layout="constrained")
+    fig, (times, map_view) = plt.subplots(1, 2, figsize=(15, max(5, 2.5 + len(results) * 0.37)), layout="constrained")
+    for axis in (times, map_view):
+        axis.spines[:].set_visible(False)
+        axis.tick_params(length=0, colors="#334155", pad=6)
     groups = (
         ("Décollage → 400 pi", 0, 2, "#2563eb"),
         ("400 pi → approche DLZ", 2, 3, "#65a30d"),
@@ -268,13 +291,15 @@ def plot_results(results, destination):
         offset = 0
         for group, first, last, color in groups:
             duration = sum(section["duree_s"] for section in sections[first:last])
-            times.barh(row, duration, left=offset, color=color, label=group if row == 0 else None)
+            times.barh(row, duration, left=offset, height=0.52, color=color, label=group if row == 0 else None)
             offset += duration
-        times.text(offset + 2, row, f"{metrics['temps_s']:.1f} s", va="center", fontsize=9)
+        times.text(offset + 2, row, f"{metrics['temps_s']:.1f} s".replace(".", ","), va="center", fontsize=9)
         map_view.plot(path[:, 1], path[:, 2], lw=1.5, label=label)
-    for limit in (120, 180, 240):
-        times.axvline(limit, color="#475569", ls="--", alpha=0.65, lw=0.9)
-    times.set_xlim(0, max(240, *(metrics["temps_s"] for _, metrics, _ in results.values())) + 30)
+    end_time = max(240, *(metrics["temps_s"] for _, metrics, _ in results.values())) + 30
+    times.set_xticks(np.arange(0, end_time, 60))
+    times.set_xlim(0, end_time)
+    times.set_axisbelow(True)
+    times.grid(axis="x", color="#dde5ec", ls="--")
     times.set_yticks(range(len(results)), list(results))
     times.invert_yaxis()
     times.set(xlabel="Temps simulé (s)", title="Du premier roulage à l’arrêt sur piste")
@@ -293,6 +318,36 @@ def plot_results(results, destination):
     map_view.grid(alpha=0.2)
     map_view.legend(fontsize=8)
     fig.savefig(destination, dpi=170)
+    plt.close(fig)
+
+
+def plot_rollout(results, destination):
+    """Locate heading deviations and runway excursions in each measured ground roll."""
+    import matplotlib.pyplot as plt
+
+    fig, (track, heading) = plt.subplots(1, 2, figsize=(14, 5), layout="constrained")
+    fig.suptitle("Retour sur piste   ·   Du toucher à l’arrêt", fontsize=16, fontweight="bold", color="#173353")
+    for axis in (track, heading):
+        axis.spines[:].set_visible(False)
+        axis.tick_params(length=0, colors="#334155", pad=6)
+        axis.grid(color="#dde5ec", lw=0.7)
+        axis.set_axisbelow(True)
+    track.axhspan(-RUNWAY_WIDTH_M / 2, RUNWAY_WIDTH_M / 2, color="#eef2f7", zorder=-1)
+    for offset in (-6, 6):
+        track.axhline(offset, color="#bc4235", ls="--", lw=1)
+    track.axhline(0, color="#64748b", ls=":", lw=1)
+    heading.axhline(20, color="#bc4235", ls="--", lw=1)
+    for name, flight in results.items():
+        touchdown_s = flight.sections[-1]["debut_s"]
+        rollout = flight.path[flight.path[:, 0] >= touchdown_s]
+        track.plot(rollout[:, 1], rollout[:, 2], lw=1.8, marker="o", markevery=[-1], label=name)
+        heading.plot(rollout[:, 0] - touchdown_s, rollout[:, 4], lw=1.8)
+    track.set(title="Trajectoire au sol", xlabel="Station sur la piste (m)", ylabel="Écart à l’axe (m)")
+    heading.set(title="Écart absolu de cap", xlabel="Temps depuis le toucher (s)", ylabel="Écart à l’axe (°)")
+    heading.set_ylim(bottom=0)
+    fig.legend(loc="outside lower center", ncol=min(len(results), 4), frameon=False, fontsize=8)
+    fig.savefig(destination, dpi=160)
+    plt.close(fig)
 
 
 def main():
@@ -308,6 +363,8 @@ def main():
         if "=" not in argument:
             parser.error("Utiliser NOM=TRACE pour identifier un vol")
         name, trace = argument.split("=", 1)
+        if not name or name in results:
+            parser.error("Utiliser un nom distinct pour chaque trace.")
         try:
             results[name] = analyze(Path(trace))
         except ValueError as error:
@@ -315,7 +372,11 @@ def main():
                 parser.error(f"{name}: {error}")
             print(f"Trace incomplète pour {name} ({error})", file=sys.stderr)
     if not results:
-        return
+        parser.error("Aucune trace complète à analyser.")
+    save_results(results, output)
+
+
+def save_results(results, output):
     with (output / "sections.csv").open("w", newline="") as csv_file:
         fieldnames = ["mission", *next(iter(results.values()))[0][0]]
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
@@ -330,9 +391,15 @@ def main():
             path,
             fmt="%.3f",
             delimiter=",",
-            header=f"t_s,station_m,lateral_m,z_m\n{name}",
+            header=f"t_s,station_m,lateral_m,z_m,ecart_cap_deg\n{name}",
         )
-    plot_results(results, output / "comparatif.png")
+    # Bound the figure height and legend even for long campaigns.
+    items = list(results.items())
+    for i in range(0, len(items), 10):
+        suffix = f"_{i // 10 + 1}" if i else ""
+        page = dict(items[i : i + 10])
+        plot_results(page, output / f"comparatif{suffix}.png")
+        plot_rollout(page, output / f"roulage{suffix}.png")
 
 
 if __name__ == "__main__":
