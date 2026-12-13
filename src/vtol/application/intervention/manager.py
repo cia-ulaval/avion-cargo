@@ -25,8 +25,12 @@ class InterventionManager:
         self._deadline: float | None = None
 
     @property
+    def payload_id(self) -> str | None:
+        return self._payload_id
+
+    @property
     def available(self) -> bool:
-        return self.current is None or self.current.phase is Phase.STANDBY
+        return self.current is None or self.current.next_sortie_observed
 
     def _save(self, record: Intervention) -> None:
         self._repository.save(record)
@@ -39,7 +43,8 @@ class InterventionManager:
     def new_sortie(self) -> None:
         """Only a separately observed return to base or initial takeoff clears the previous visit."""
         if not self.available:
-            self.update(phase=Phase.STANDBY)
+            end = Phase.COMPLETED if self.current.phase is Phase.COMPLETED else Phase.INTERRUPTED
+            self.update(phase=end, next_sortie_observed=True)
             self._deadline = None
 
     def begin(self, revision: str) -> Intervention:

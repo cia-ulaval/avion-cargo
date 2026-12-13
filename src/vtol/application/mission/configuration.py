@@ -14,6 +14,10 @@ class DlzDeliveryConfiguration:
     simulated_confirmation_s: float | None = 10.0
     payload_id: str | None = None
     precision_loiter_radius_m: float = 3.0
+    vision_entry_m: float = 30.0
+    vision_exit_m: float = 40.0
+    plan_tolerance_m: float = 5.0
+    simulated_operation: str = "unknown"
 
     def __post_init__(self) -> None:
         HoldPosition(self.latitude_deg, self.longitude_deg, 0.0)
@@ -28,6 +32,19 @@ class DlzDeliveryConfiguration:
         radius = self.precision_loiter_radius_m
         if isinstance(radius, bool) or not isinstance(radius, (int, float)) or not isfinite(radius) or radius <= 0:
             raise ValueError("precision_loiter_radius_m must be finite and positive")
+        for name in ("vision_entry_m", "vision_exit_m", "plan_tolerance_m"):
+            distance = getattr(self, name)
+            if (
+                isinstance(distance, bool)
+                or not isinstance(distance, (float, int))
+                or not isfinite(distance)
+                or distance <= 0
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+        if self.vision_exit_m <= self.vision_entry_m:
+            raise ValueError("vision_exit_m must be larger than vision_entry_m")
+        if self.simulated_operation not in ("deposit", "recovery", "unknown"):
+            raise ValueError("simulated_operation must be deposit, recovery or unknown")
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,5 +67,3 @@ class MissionConfiguration:
         seq = self.precision_landing_item_seq
         if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= 65535):
             raise ValueError("precision_landing_item_seq must be an integer in 0..65535 or null")
-        if self.dlz_delivery is not None and (seq is None or not 1 <= seq < 65535):
-            raise ValueError("DLZ delivery needs a precision landing item followed by a VTOL takeoff item")

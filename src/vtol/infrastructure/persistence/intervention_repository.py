@@ -44,7 +44,7 @@ class SQLiteInterventionRepository:
             db.execute("BEGIN IMMEDIATE")
             previous = self._latest(db)
             if intervention.version == 0:
-                if previous and previous.phase is not Phase.STANDBY:
+                if previous and not previous.next_sortie_observed:
                     raise RuntimeError("Another intervention is already recorded")
                 db.execute(
                     "INSERT INTO interventions(id, version, record) VALUES (?, ?, ?)",

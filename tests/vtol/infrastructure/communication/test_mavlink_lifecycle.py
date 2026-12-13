@@ -313,6 +313,23 @@ def test_mission_progress_and_landed_state_are_observed_separately(link):
     assert drone.status.vtol_state is VtolState.MULTICOPTER
 
 
+def test_flight_request_rejection_must_be_addressed_to_the_companion(link):
+    drone, connection, clock = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    reply = mavlink2.MAVLink_command_ack_message(
+        mavlink2.MAV_CMD_DO_SET_MODE,
+        mavlink2.MAV_RESULT_DENIED,
+        target_system=connection.source_system,
+        target_component=190,
+    )
+    drone._handle_message(reply)
+    assert drone.status.flight_request_rejected_at_s is None
+    reply.target_component = connection.source_component
+    drone._handle_message(reply)
+    assert drone.status.flight_request_rejected_at_s == clock.now
+
+
 def test_replaced_plan_blocks_a_command_at_the_same_mission_item(link):
     from vtol.domain.mission.plan import FlightPlan
     from vtol.infrastructure.communication.mavlink.mission_download import MissionDownload

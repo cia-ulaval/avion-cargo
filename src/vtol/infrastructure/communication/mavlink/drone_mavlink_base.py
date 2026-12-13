@@ -636,12 +636,18 @@ class DroneMavlinkBase(Drone):
             ):
                 if message.result != mavlink2.MAV_RESULT_IN_PROGRESS:
                     self._hold_accepted = message.result == mavlink2.MAV_RESULT_ACCEPTED
-        elif message_type == "COMMAND_ACK" and message.command == mavlink2.MAV_CMD_DO_SET_MODE:
-            if message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS):
-                logger.error("Autopilot rejected mode change (MAV_RESULT={})", message.result)
-        elif message_type == "COMMAND_ACK" and message.command == mavlink2.MAV_CMD_DO_AUX_FUNCTION:
-            if message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS):
-                logger.error("Autopilot rejected precision loiter (MAV_RESULT={})", message.result)
+        elif message_type == "COMMAND_ACK" and message.command in (
+            mavlink2.MAV_CMD_DO_SET_MODE,
+            mavlink2.MAV_CMD_DO_AUX_FUNCTION,
+            mavlink2.MAV_CMD_COMPONENT_ARM_DISARM,
+        ):
+            if (
+                message.target_system in (0, self.connection.source_system)
+                and message.target_component in (0, self.connection.source_component)
+                and message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS)
+            ):
+                self.status.flight_request_rejected_at_s = time.monotonic()
+                logger.error("Autopilot rejected command {} (MAV_RESULT={})", message.command, message.result)
         elif message_type == "COMMAND_ACK" and message.command == mavlink2.MAV_CMD_SET_MESSAGE_INTERVAL:
             if message.result not in (mavlink2.MAV_RESULT_ACCEPTED, mavlink2.MAV_RESULT_IN_PROGRESS):
                 logger.warning("Autopilot rejected a telemetry rate request (MAV_RESULT={})", message.result)

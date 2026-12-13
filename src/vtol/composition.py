@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from vtol.application.autolanding.camera_calibration_service import CameraCalibrationService
@@ -7,26 +8,36 @@ from vtol.application.autolanding.drone_autolanding_service import DroneAutoland
 from vtol.application.autolanding.mission_landing import MissionPrecisionLanding
 from vtol.application.autolanding.tracking_service import TrackingService
 from vtol.application.flight_controller_runtime import FlightControllerObservationRuntime
+from vtol.application.intervention.manager import InterventionManager
+from vtol.application.intervention.operations import SimulatedOperation
+from vtol.application.intervention.ports import InterventionRepository, OperationSource
+from vtol.application.mission.interpretation import MissionInterpreter
+from vtol.application.mission.intervention_cycle import InterventionCycle
 from vtol.application.mission.observation_store import MissionObservationStore
 from vtol.application.mission.orchestrator import MissionOrchestrator
 from vtol.application.mission.services import MissionServices
+from vtol.application.mission.transfer import TransferService
+from vtol.application.mission.vision import VisionSession
 from vtol.application.payload_coordination.runtime import VtolPayloadCommunicationRuntime
 from vtol.application.runtime import VtolApplicationRuntime
 from vtol.domain.camera import Camera
 from vtol.domain.camera_mount import CameraMount
 from vtol.domain.drone import Drone
 from vtol.domain.markers import MarkerType
+from vtol.domain.mission.intervention import Operation
 from vtol.domain.models import CalibrationData, TargetedMarker
 from vtol.infrastructure.camera.frame_buffer import FrameBuffer
 from vtol.infrastructure.camera.opencv_capture_adapter import OpenCVCamera
 from vtol.infrastructure.communication.drone_status_buffer import DroneStatusBuffer
 from vtol.infrastructure.d3kble.runtime import VtolD3kbleApplication, build_vtol_d3kble_application
+from vtol.infrastructure.flight.ardupilot import ArduPlaneIntervention
 from vtol.infrastructure.persistence.calibration_repository import CalibrationRepository
 from vtol.infrastructure.persistence.configuration_models import (
     AutolanderConfiguration,
     CameraConfiguration,
     DroneConnectionConfiguration,
 )
+from vtol.infrastructure.persistence.intervention_repository import SQLiteInterventionRepository
 from vtol.infrastructure.persistence.vtol_application_configuration import VtolApplicationConfiguration
 from vtol.infrastructure.vision.faruco_detector import FArUcoDetector
 from vtol.infrastructure.vision.live_frame_collector import LiveFrameCollector, LiveFrameCollectorConfig
@@ -79,7 +90,7 @@ def build_camera(
     )
 
 
-def build_drone(drone_connection_config: DroneConnectionConfiguration) -> Drone:
+def build_drone(drone_connection_config: DroneConnectionConfiguration, *, read_mission_plan: bool = False) -> Drone:
     from vtol.infrastructure.communication.mavlink import (
         DroneMavlinkSerialConnector,
         DroneMavlinkUDPConnector,
@@ -92,6 +103,7 @@ def build_drone(drone_connection_config: DroneConnectionConfiguration) -> Drone:
         baud_rate=drone_connection_config.baud_rate,
         timeout=drone_connection_config.timeout,
         fail_on_timeout=drone_connection_config.fail_on_timeout,
+        read_mission_plan=read_mission_plan,
     )
     if drone_connection_config.use_serial:
         return DroneMavlinkSerialConnector(mavlink_params)
@@ -221,6 +233,38 @@ class VtolApplication:
             self.d3kble.close()
 
 
+def build_mission_orchestrator(
+    context_provider,
+    services: MissionServices,
+    *,
+    repository: InterventionRepository | None = None,
+    operations: OperationSource | None = None,
+    vision_period_s: float | None = None,
+) -> MissionOrchestrator:
+    config = services.configuration
+    dlz = config.dlz_delivery
+    if not dlz:
+        return MissionOrchestrator(context_provider, services)
+    if repository is None:
+        repository = SQLiteInterventionRepository(
+            Path(os.environ.get("VTOL_INTERVENTION_DB", "data/interventions.sqlite3"))
+        )
+    if operations is None:
+        operations = SimulatedOperation(Operation[dlz.simulated_operation.upper()])
+    adapter = ArduPlaneIntervention(
+        services.drone, config, MissionInterpreter(dlz.latitude_deg, dlz.longitude_deg, dlz.plan_tolerance_m)
+    )
+    cycle = InterventionCycle(
+        config,
+        InterventionManager(repository, operations, dlz.payload_id),
+        adapter,
+        adapter,
+        TransferService(services.payload_peer, dlz.simulated_confirmation_s),
+        VisionSession(services.landing, vision_period_s),
+    )
+    return MissionOrchestrator(context_provider, services, intervention=cycle)
+
+
 def build_vtol_application(
     config: VtolApplicationConfiguration,
     *,
@@ -232,7 +276,12 @@ def build_vtol_application(
     d3kble_application = build_vtol_d3kble_application(config.d3kble, node_factory=node_factory)
     drone = None
     try:
-        drone = (drone_factory or build_drone)(config.autolanding.drone_connection_config)
+        connection = config.autolanding.drone_connection_config
+        drone = (
+            drone_factory(connection)
+            if drone_factory
+            else build_drone(connection, read_mission_plan=config.mission.dlz_delivery is not None)
+        )
         observations = MissionObservationStore()
         flight_controller_runtime = FlightControllerObservationRuntime(drone, observations, owns_drone=False)
         payload_runtime = VtolPayloadCommunicationRuntime(d3kble_application.payload_peers, observations)
@@ -243,8 +292,10 @@ def build_vtol_application(
         payload_peer = next(
             (peer for peer in d3kble_application.payload_peers if dlz and peer.payload_id == dlz.payload_id), None
         )
-        mission_orchestrator = MissionOrchestrator(
-            observations.capture_mission_snapshot, MissionServices(landing, drone, config.mission, payload_peer)
+        mission_orchestrator = build_mission_orchestrator(
+            observations.capture_mission_snapshot,
+            MissionServices(landing, drone, config.mission, payload_peer),
+            vision_period_s=1 / max(1, config.autolanding.camera_config.fps),
         )
         runtime = VtolApplicationRuntime(
             flight_controller=flight_controller_runtime,

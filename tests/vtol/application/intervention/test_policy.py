@@ -96,3 +96,25 @@ def test_no_transfer_for_external_landing_or_unauthorized_approach():
     assert standby(replace(obs, authorized=False, prepare_vision=True)).effect is None
     assert payload_transfer(replace(obs, authorized=False, transfer_ready=True)).failed
     assert resume(replace(obs, departure=Departure.INTERRUPTED)).failed
+
+
+def test_crossing_the_target_at_speed_does_not_count_as_settled():
+    obs = replace(hover(3.1), ground_speed_mps=0.31)
+    decision, memory = precision_landing(obs, ApproachMemory(1, 1, 3), 5)
+    assert decision.effect is None
+    assert precision_landing(hover(3.2), memory, 5)[0].effect is Action.REQUEST_LANDING
+
+
+def test_external_descent_during_hover_keeps_only_vision():
+    obs = replace(hover(3.1), condition=FlightCondition.DESCENDING)
+    assert precision_landing(obs, ApproachMemory(1), 5)[0].effect == Transition(Phase.STANDBY)
+    # The previous descent can still be reported while a reacquisition is in flight.
+    pending = replace(obs, feedback=replace(obs.feedback, source=FlightCondition.DESCENDING))
+    assert precision_landing(pending, ApproachMemory(1), 5)[0].effect is None
+
+
+@pytest.mark.parametrize("status", [DispatchStatus.REJECTED, DispatchStatus.UNKNOWN])
+def test_rejected_or_uncertain_request_is_not_replayed(status):
+    obs = replace(hover(2), feedback=Feedback(Action.REQUEST_PRECISION_HOVER, status, 1))
+    assert precision_landing(obs, ApproachMemory(1), 5)[0].effect == Transition(Phase.INTERRUPTED)
+    assert resume(replace(obs, feedback=Feedback(Action.RESUME_MISSION, status, 1), departure_ready=True)).failed

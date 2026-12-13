@@ -42,3 +42,4 @@ class Intervention:
     command_id: str | None = None
     deadline_s: float | None = None
     version: int = 0
+    next_sortie_observed: bool = False

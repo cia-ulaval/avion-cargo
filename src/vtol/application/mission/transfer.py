@@ -61,7 +61,7 @@ class TransferService:
             due = self._started + self._delay
             if due < deadline and now >= due:
                 return TransferStatus.CONFIRMED
-        elif record.command_id and result is TransferStatus.ACCEPTED:
+        elif record.command_id and result in (TransferStatus.ACCEPTED, TransferStatus.UNKNOWN):
             success, failure = (
                 (ParkingCompleted, ParkingAborted)
                 if record.operation is Operation.DEPOSIT

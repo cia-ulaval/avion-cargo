@@ -35,8 +35,11 @@
     "landing_mode_hold_s": 5.0,
     "mode_change_timeout_s": 5.0,
     "landed_status_timeout_s": 2.0,
-    "precision_landing_item_seq": 15,
     "dlz_delivery": {
+      "vision_entry_m": 30,
+      "vision_exit_m": 40,
+      "plan_tolerance_m": 5,
+      "simulated_operation": "deposit",
       "latitude_deg": 27.9780703,
       "longitude_deg": -82.0250184,
       "ground_timeout_s": 45.0,
