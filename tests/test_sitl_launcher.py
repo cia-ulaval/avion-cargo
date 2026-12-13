@@ -160,14 +160,12 @@ def test_default_parameters_resolve_from_the_workspace(sitl):
 
 def test_launcher_reads_sitl_home_and_true_heading_from_gazebo(sitl, tmp_path):
     world = tmp_path / "test world.sdf"
-    world.write_text(
-        """<sdf><world name="test">
+    world.write_text("""<sdf><world name="test">
           <spherical_coordinates>
             <latitude_deg>27.97</latitude_deg><longitude_deg>-82.02</longitude_deg><elevation>39</elevation>
           </spherical_coordinates>
           <include><name>vtol</name><pose>0 0 0.15 0 0 0</pose></include>
-        </world></sdf>"""
-    )
+        </world></sdf>""")
     result = sitl.run(
         AVION_WORLD=str(world),
         AVION_SITL_HOME_VEHICLE="vtol",
@@ -175,7 +173,10 @@ def test_launcher_reads_sitl_home_and_true_heading_from_gazebo(sitl, tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert sitl.invocation.read_text().splitlines()[-2:] == ["--custom-location", "27.97000000,-82.02000000,39.000,90.00000"]
+    assert sitl.invocation.read_text().splitlines()[-2:] == [
+        "--custom-location",
+        "27.97000000,-82.02000000,39.000,90.00000",
+    ]
 
 
 @pytest.mark.parametrize("output", [None, "", "tcpin:0.0.0.0:5761"])

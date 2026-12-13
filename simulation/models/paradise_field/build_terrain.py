@@ -22,8 +22,7 @@ DLZ_EAST_M = 58.672
 DLZ_NORTH_M = 46.718
 
 LOCAL_CRS = CRS.from_string(
-    f"+proj=aeqd +lat_0={ORIGIN_LATITUDE_DEG} +lon_0={ORIGIN_LONGITUDE_DEG} "
-    "+datum=WGS84 +units=m +no_defs"
+    f"+proj=aeqd +lat_0={ORIGIN_LATITUDE_DEG} +lon_0={ORIGIN_LONGITUDE_DEG} +datum=WGS84 +units=m +no_defs"
 )
 
 

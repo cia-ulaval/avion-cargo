@@ -108,7 +108,9 @@ def test_paradise_collision_matches_the_visible_terrain_above_the_fallback():
     vertex_sets = []
     for mesh in (visual_mesh, collision_mesh):
         with (model_path / mesh.findtext("uri")).open() as file:
-            vertex_sets.append(np.array([tuple(map(float, line.split()[1:])) for line in file if line.startswith("v ")]))
+            vertex_sets.append(
+                np.array([tuple(map(float, line.split()[1:])) for line in file if line.startswith("v ")])
+            )
     visual_vertices, collision_vertices = vertex_sets
     np.testing.assert_array_equal(visual_vertices, collision_vertices)
 
