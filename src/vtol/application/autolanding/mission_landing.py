@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from vtol.application.autolanding.drone_autolanding_service import DroneAutolandingService
 from vtol.domain.drone import DroneStatus
-from vtol.domain.models import Pose3D
+from vtol.domain.tracking import TargetMeasurement
 
 
 class MissionPrecisionLanding:
@@ -29,12 +29,14 @@ class MissionPrecisionLanding:
         self._service.track_target()
         self._service.stream_video()
 
-    async def step(self, status: DroneStatus) -> Pose3D | None:
+    async def step(self, status: DroneStatus, *, allowed: Callable[[], bool] | None = None) -> TargetMeasurement | None:
         if self._startup is None:
             raise RuntimeError("Precision landing session is not started")
         if self._startup.done():
             self._startup.result()
-            self._publication = asyncio.create_task(asyncio.to_thread(self._service.publish_target_position, status))
+            self._publication = asyncio.create_task(
+                asyncio.to_thread(self._service.publish_target_position, status, allowed=allowed)
+            )
             return await asyncio.shield(self._publication)
         return None
 

@@ -6,6 +6,12 @@ from .models import Pose3D
 from .rigid_transform import RigidTransform
 
 
+@dataclass(frozen=True, slots=True)
+class TargetMeasurement:
+    pose: Pose3D
+    measured_s: float  # Monotonic capture time, never the publication time.
+
+
 class TrackingStatus(Enum):
     DETECTED = auto()
     NOT_FOUND = auto()
