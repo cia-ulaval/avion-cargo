@@ -21,11 +21,11 @@ class ApproachMemory:
     last_measurement_s: float | None = None
 
 
-def wait(description: str, vision: bool = False) -> Decision:
+def wait(description: str, vision: bool = False) -> Decision[Phase]:
     return Decision(description=description, vision_required=vision)
 
 
-def transition(phase: Phase, description: str) -> Decision:
+def transition(phase: Phase, description: str) -> Decision[Phase]:
     return Decision(
         description=description,
         vision_required=phase is Phase.PRECISION_LANDING,
@@ -34,7 +34,7 @@ def transition(phase: Phase, description: str) -> Decision:
     )
 
 
-def request(action: Action, description: str) -> Decision:
+def request(action: Action, description: str) -> Decision[Phase]:
     return Decision(
         description=description,
         vision_required=action in (Action.REQUEST_PRECISION_HOVER, Action.REQUEST_LANDING),
@@ -42,7 +42,7 @@ def request(action: Action, description: str) -> Decision:
     )
 
 
-def standby(obs: Observation) -> Decision:
+def standby(obs: Observation) -> Decision[Phase]:
     if obs.authorized and obs.airborne and obs.at_hold and obs.condition is FlightCondition.NAVIGATING:
         return transition(Phase.PRECISION_LANDING, "DLZ intervention authorized.")
     return wait("Monitoring the flight.", obs.prepare_vision)
@@ -72,7 +72,9 @@ def _track(obs: Observation, previous: ApproachMemory) -> ApproachMemory:
     return ApproachMemory(previous.entered_s, since, measured)
 
 
-def precision_landing(obs: Observation, previous: ApproachMemory, timeout_s: float) -> tuple[Decision, ApproachMemory]:
+def precision_landing(
+    obs: Observation, previous: ApproachMemory, timeout_s: float
+) -> tuple[Decision[Phase], ApproachMemory]:
     memory = _track(obs, previous)
     result = obs.feedback
     sent = result.action if result and result.status is DispatchStatus.SENT else None
@@ -121,7 +123,7 @@ def precision_landing(obs: Observation, previous: ApproachMemory, timeout_s: flo
     return wait("Tracking the landing target.", True), memory
 
 
-def payload_transfer(obs: Observation) -> Decision:
+def payload_transfer(obs: Observation) -> Decision[Phase]:
     if obs.interrupted or not obs.authorized:
         return transition(Phase.INTERRUPTED, "Transfer interrupted.")
     if obs.transfer is TransferStatus.CONFIRMED:
@@ -134,7 +136,7 @@ def payload_transfer(obs: Observation) -> Decision:
     return wait("Waiting for the payload.")
 
 
-def resume(obs: Observation) -> Decision:
+def resume(obs: Observation) -> Decision[Phase]:
     if obs.feedback and obs.feedback.status in (DispatchStatus.UNKNOWN, DispatchStatus.REJECTED):
         return transition(Phase.INTERRUPTED, "Departure request rejected or outcome unknown.")
     if obs.interrupted or not obs.authorized or obs.departure is Departure.INTERRUPTED:

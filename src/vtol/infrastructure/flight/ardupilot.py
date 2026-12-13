@@ -15,6 +15,14 @@ from vtol.domain.tracking import TargetMeasurement
 from vtol.infrastructure.flight.departure import DepartureSequence
 
 
+def flight_condition(mode: DroneMode) -> FlightCondition:
+    return {
+        DroneMode.AUTO: FlightCondition.NAVIGATING,
+        DroneMode.QLOITER: FlightCondition.HOVERING,
+        DroneMode.QLAND: FlightCondition.DESCENDING,
+    }.get(mode, FlightCondition.EXTERNAL_CONTROL)
+
+
 def _error(snapshot: MissionContext, target: TargetMeasurement | None) -> float | None:
     status = snapshot.drone_status
     if (
@@ -119,11 +127,7 @@ class ArduPlaneIntervention:
         )
         self._near = airborne and distance <= (self._dlz.vision_exit_m if self._near else self._dlz.vision_entry_m)
         mode = status.mode
-        condition = {
-            DroneMode.AUTO: FlightCondition.NAVIGATING,
-            DroneMode.QLOITER: FlightCondition.HOVERING,
-            DroneMode.QLAND: FlightCondition.DESCENDING,
-        }.get(mode, FlightCondition.EXTERNAL_CONTROL)
+        condition = flight_condition(mode)
         manual = airborne and mode is DroneMode.QLAND
         at_hold = route is not None and seq == route.hold
         eligible = not record or record.next_sortie_observed

@@ -11,6 +11,7 @@ from vtol.application.flight_controller_runtime import FlightControllerObservati
 from vtol.application.intervention.manager import InterventionManager
 from vtol.application.intervention.operations import SimulatedOperation
 from vtol.application.intervention.ports import InterventionRepository, OperationSource
+from vtol.application.mission.assistance_cycle import AssistanceCycle
 from vtol.application.mission.interpretation import MissionInterpreter
 from vtol.application.mission.intervention_cycle import InterventionCycle
 from vtol.application.mission.observation_store import MissionObservationStore
@@ -31,6 +32,7 @@ from vtol.infrastructure.camera.opencv_capture_adapter import OpenCVCamera
 from vtol.infrastructure.communication.drone_status_buffer import DroneStatusBuffer
 from vtol.infrastructure.d3kble.runtime import VtolD3kbleApplication, build_vtol_d3kble_application
 from vtol.infrastructure.flight.ardupilot import ArduPlaneIntervention
+from vtol.infrastructure.flight.assistance import ArduPlaneAssistance
 from vtol.infrastructure.persistence.calibration_repository import CalibrationRepository
 from vtol.infrastructure.persistence.configuration_models import (
     AutolanderConfiguration,
@@ -243,8 +245,10 @@ def build_mission_orchestrator(
 ) -> MissionOrchestrator:
     config = services.configuration
     dlz = config.dlz_delivery
+    vision = VisionSession(services.landing, vision_period_s)
     if not dlz:
-        return MissionOrchestrator(context_provider, services)
+        assistance = AssistanceCycle(config, ArduPlaneAssistance(services.drone, config), vision)
+        return MissionOrchestrator(context_provider, assistance)
     if repository is None:
         repository = SQLiteInterventionRepository(
             Path(os.environ.get("VTOL_INTERVENTION_DB", "data/interventions.sqlite3"))
@@ -260,9 +264,9 @@ def build_mission_orchestrator(
         adapter,
         adapter,
         TransferService(services.payload_peer, dlz.simulated_confirmation_s),
-        VisionSession(services.landing, vision_period_s),
+        vision,
     )
-    return MissionOrchestrator(context_provider, services, intervention=cycle)
+    return MissionOrchestrator(context_provider, cycle)
 
 
 def build_vtol_application(
@@ -295,7 +299,8 @@ def build_vtol_application(
         mission_orchestrator = build_mission_orchestrator(
             observations.capture_mission_snapshot,
             MissionServices(landing, drone, config.mission, payload_peer),
-            vision_period_s=1 / max(1, config.autolanding.camera_config.fps),
+            # Standalone assistance publishes once per mission tick. DLZ uses the camera cadence.
+            vision_period_s=1 / max(1, config.autolanding.camera_config.fps) if dlz else None,
         )
         runtime = VtolApplicationRuntime(
             flight_controller=flight_controller_runtime,

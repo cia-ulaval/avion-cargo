@@ -3,10 +3,19 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from vtol.application.intervention.assistance import AssistanceObservation
 from vtol.application.intervention.contracts import Action, DispatchStatus, Observation
 from vtol.application.mission.context import MissionContext
 from vtol.domain.mission.intervention import Intervention
 from vtol.domain.tracking import TargetMeasurement
+
+
+class LandingAssistance(Protocol):
+    """The assistance profile can observe a sortie and request descent only."""
+
+    def observe(self, snapshot: MissionContext) -> AssistanceObservation: ...
+
+    async def request_landing(self) -> DispatchStatus: ...
 
 
 @dataclass(frozen=True, slots=True)
