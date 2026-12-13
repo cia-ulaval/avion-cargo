@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from vtol.domain.mission.intervention import Operation
@@ -27,3 +28,13 @@ class PayloadEvidence:
         if self.present is False and self.locked is False and self.identified_at_dlz is True:
             return Operation.RECOVERY
         return Operation.UNKNOWN
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedOperation:
+    """Ask for one coherent set of observations per visit, specific to the expected payload."""
+
+    read: Callable[[str], PayloadEvidence]
+
+    def identify(self, payload_id: str | None) -> Operation:
+        return self.read(payload_id).operation() if payload_id else Operation.UNKNOWN

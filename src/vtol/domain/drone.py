@@ -133,6 +133,7 @@ class DroneStatus:
     landed_state_timestamp_s: float | None = None
     mode_since_monotonic_s: float | None = None
     precision_target_acquired_at_s: float | None = None
+    flight_request_rejected_at_s: float | None = None
 
     @property
     def connected(self) -> bool:

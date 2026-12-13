@@ -40,6 +40,8 @@ class Feedback:
     action: Action
     status: DispatchStatus
     requested_at_s: float
+    source: FlightCondition = FlightCondition.UNAVAILABLE
+    action_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

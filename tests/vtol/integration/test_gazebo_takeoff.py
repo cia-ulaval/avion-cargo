@@ -21,11 +21,14 @@ from pymavlink.rotmat import Matrix3, Vector3
 from shared.contracts.messages import CommandReceipt, ParkingCompleted
 from vtol.application.mission.context import MissionContext, PayloadObservation
 from vtol.application.mission.decisions import MissionProgressStatus
-from vtol.application.mission.orchestrator import MissionOrchestrator
+from vtol.application.mission.interpretation import MissionInterpreter
 from vtol.application.mission.services import MissionServices
+from vtol.composition import build_mission_orchestrator
 from vtol.domain.models import Pose3D
+from vtol.domain.tracking import TargetMeasurement
 from vtol.infrastructure.communication.mavlink.drone_mavlink_serial_connector import DroneMavlinkSerialConnector
 from vtol.infrastructure.communication.mavlink.mavlink_connection_params import MavlinkConnectionParams
+from vtol.infrastructure.persistence.intervention_repository import SQLiteInterventionRepository
 from vtol.infrastructure.persistence.vtol_application_configuration import VtolApplicationConfiguration
 
 pytestmark = pytest.mark.skipif(os.environ.get("GAZEBO_SITL_TESTS") != "1", reason="Opt-in Gazebo/ArduPlane test")
@@ -497,7 +500,9 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
     render_camera = os.environ.get("GAZEBO_ADVANCED_CAMERA") == "1"
     simulation = Simulation(tmp_path, render_camera=render_camera)
     runner = asyncio.Runner()
-    drone = DroneMavlinkSerialConnector(MavlinkConnectionParams(f"tcp:127.0.0.1:{simulation.port + 2}", timeout=10))
+    drone = DroneMavlinkSerialConnector(
+        MavlinkConnectionParams(f"tcp:127.0.0.1:{simulation.port + 2}", timeout=10, read_mission_plan=True)
+    )
     orchestrator = None
     try:
         configs = ROOT / "simulation/config"
@@ -513,13 +518,13 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         dlz_landing = next(
             item.seq for item in mission.wpoints if item.command == mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM
         )
-        dlz_takeoff = dlz_landing + 1
-        assert mission.wp(dlz_takeoff).command == mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF
+        dlz_takeoff = next(
+            item.seq for item in mission.wpoints if item.command == mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF
+        )
         application = VtolApplicationConfiguration.from_file(configs / "main_vtol_config.json")
         config = application.mission
         payload_config = json.loads((configs / "main_payload_config.json").read_text())
         confirmation_delay = payload_config["simulated_undock_confirmation_s"]
-        assert config.precision_landing_item_seq == dlz_landing
         world = ET.parse(WORLD).getroot().find("world")
         dlz = next(include for include in world.findall("include") if include.findtext("name") == "faruco_dlz")
         east, north = map(float, dlz.findtext("pose").split()[:2])
@@ -529,7 +534,7 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
             async def start(self):
                 pass
 
-            async def step(self, status):
+            async def step(self, status, *, allowed):
                 pose = simulation.pose
                 height = pose["z"]
                 if not 0.4 < height < 15:
@@ -538,24 +543,25 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
                 rotation = Matrix3()
                 rotation.from_euler(attitude.roll, attitude.pitch, attitude.yaw)
                 target = rotation.transposed() * Vector3(marker_north - pose["y"], east - pose["x"], height)
-                if target.z > 0:
+                if target.z > 0 and allowed():
                     position = Pose3D(target.x, target.y, target.z)
                     drone.send_landing_target(position, (1.78, 1.78))
-                    return position
+                    return TargetMeasurement(position, last_tick)
                 return None
 
             async def stop(self):
                 pass
 
         class PayloadLink:
+            payload_id = config.dlz_delivery.payload_id
             completion = None
             pending = None
 
-            async def request_undock(self, target):
+            async def request_undock(self, target, *, command_id):
                 if not confirm_deposit:
                     # A dead link must not suspend the flight controller's 45 s deadline.
                     await asyncio.Future()
-                receipt = CommandReceipt("test-delivery", accepted=True)
+                receipt = CommandReceipt(command_id, accepted=True)
                 self.pending = ParkingCompleted(receipt.command_id, target)
                 self.requested_at_s = simulation.pose["sim_time_s"]
                 simulation.record_event("Payload deposit requested")
@@ -612,7 +618,12 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         if render_camera:
             # Headless software rendering can advance SITL below real time.
             drone.status.heartbeat_timeout_s = 8.0
-        orchestrator = MissionOrchestrator(observe, MissionServices(landing, drone, config, payload))
+        orchestrator = build_mission_orchestrator(
+            observe,
+            MissionServices(landing, drone, config, payload),
+            repository=SQLiteInterventionRepository(tmp_path / "interventions.sqlite3"),
+            vision_period_s=1 / max(1, application.autolanding.camera_config.fps) if render_camera else None,
+        )
         last_tick = 0.0
         touchdown = None
 
@@ -643,6 +654,12 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
             "arrival at the VTOL landing item",
             flight=True,
         )
+        downloaded = drone.get_mission_execution_status().plan
+        assert downloaded is not None, "companion did not receive the active flight plan"
+        delivery = config.dlz_delivery
+        interpreter = MissionInterpreter(delivery.latitude_deg, delivery.longitude_deg, delivery.plan_tolerance_m)
+        route = interpreter.resolve(downloaded)
+        assert route is not None and (route.hold, route.departure) == (dlz_landing, dlz_takeoff)
         arc_items = set(range(3, dlz_landing - 2))
         arc_entry = mission.wp(2)
         latitude, longitude, _, _ = map(float, simulation.home.split(","))

@@ -6,16 +6,31 @@ import pytest
 
 from shared.contracts.geometry import Position
 from shared.contracts.messages import CommandReceipt, ParkingCompleted
+from vtol.application.intervention.manager import InterventionManager
+from vtol.application.intervention.operations import SimulatedOperation
 from vtol.application.mission.configuration import DlzDeliveryConfiguration, MissionConfiguration
 from vtol.application.mission.context import MissionContext, PayloadObservation
 from vtol.application.mission.decisions import MissionProgressStatus
-from vtol.application.mission.orchestrator import MissionOrchestrator
 from vtol.application.mission.services import MissionServices, PrecisionLanding
-from vtol.application.mission.states.payload_transfer import PayloadTransferState
+from vtol.composition import build_mission_orchestrator
 from vtol.domain.drone import Drone, DroneMode, LandedState, VtolState
 from vtol.domain.mission.execution_status import MissionExecutionStatus
+from vtol.domain.mission.intervention import Operation, Phase, TransferStatus
+from vtol.domain.mission.plan import FlightPlan, LegKind, PlanItem
 from vtol.domain.models import Pose3D
 from vtol.domain.payload_peer import PayloadPeer
+from vtol.domain.tracking import TargetMeasurement
+from vtol.infrastructure.persistence.intervention_repository import SQLiteInterventionRepository
+
+PLAN = FlightPlan(
+    "dlz",
+    (
+        PlanItem(1, LegKind.TAKEOFF, 0, 0),
+        PlanItem(15, LegKind.HOLD, 27.9780703, -82.0250184),
+        PlanItem(16, LegKind.VTOL_TAKEOFF, 0, 0),
+        PlanItem(17, LegKind.OTHER, 0, 0),
+    ),
+)
 
 
 @pytest.fixture
@@ -44,18 +59,20 @@ def snapshot(sample_drone_status):
         return MissionContext(
             drone_status=status,
             captured_monotonic_s=now,
-            mission_execution_status=MissionExecutionStatus(current_item_seq=mission_seq, last_updated_monotonic_s=now),
+            mission_execution_status=MissionExecutionStatus(
+                current_item_seq=mission_seq, last_updated_monotonic_s=now, plan=PLAN
+            ),
         )
 
     return capture
 
 
-def build_mission(configuration=None):
+def build_mission(configuration=None, repository=None):
     landing = AsyncMock(spec=PrecisionLanding)
     drone = Mock(spec=Drone)
     drone.request_mode.return_value = True
     services = MissionServices(landing, drone, configuration or MissionConfiguration())
-    return MissionOrchestrator(MissionContext, services), landing, drone
+    return build_mission_orchestrator(MissionContext, services, repository=repository), landing, drone
 
 
 async def enter_activation(mission, snapshot):
@@ -338,15 +355,18 @@ def test_unknown_or_stale_airborne_status_never_requests_qland(snapshot, landed)
 
 
 @pytest.mark.parametrize("confirmation_delay,ground_elapsed", [(10.0, 10.3), (None, 45.0)])
-def test_planned_dlz_departs_after_confirmation_or_ground_deadline(snapshot, confirmation_delay, ground_elapsed):
+def test_planned_dlz_departs_after_confirmation_or_ground_deadline(
+    snapshot, confirmation_delay, ground_elapsed, tmp_path
+):
     async def scenario():
-        dlz = DlzDeliveryConfiguration(27.9780703, -82.0250184, 45.0, confirmation_delay)
-        mission, landing, drone = build_mission(MissionConfiguration(precision_landing_item_seq=15, dlz_delivery=dlz))
+        dlz = DlzDeliveryConfiguration(27.9780703, -82.0250184, 45.0, confirmation_delay, simulated_operation="deposit")
+        repository = SQLiteInterventionRepository(tmp_path / "db")
+        mission, landing, drone = build_mission(MissionConfiguration(dlz_delivery=dlz), repository)
         drone.request_ground_mission_item.return_value = True
         drone.request_ground_arm.return_value = True
         drone.request_precision_loiter.return_value = True
         drone.hold_qloiter_altitude.return_value = True
-        landing.step.return_value = Pose3D(0, 0, 7)
+        landing.step.side_effect = lambda status, **kw: TargetMeasurement(Pose3D(0, 0, 7), status.attitude_timestamp_s)
 
         def at_dlz(now, mode, *, armed=False, landed=LandedState.ON_GROUND, seq=15):
             observation = snapshot(now, mode, armed=armed, landed=landed, vtol=VtolState.MULTICOPTER, mission_seq=seq)
@@ -362,9 +382,13 @@ def test_planned_dlz_departs_after_confirmation_or_ground_deadline(snapshot, con
 
         await mission.step(at_dlz(0, DroneMode.AUTO, armed=True, landed=LandedState.LANDING))
         await mission.step(at_dlz(0.1, DroneMode.AUTO, armed=True, landed=LandedState.LANDING))
-        drone.request_precision_loiter.assert_called_once_with(True, expected_seq=15)
+        drone.request_precision_loiter.assert_called_once_with(True, expected_revision="dlz", expected_seq=15)
         drone.request_mode.assert_called_once_with(
-            DroneMode.QLOITER, expected_modes=(DroneMode.AUTO,), expected_mission_seq=15, expected_armed=True
+            DroneMode.QLOITER,
+            expected_modes=(DroneMode.AUTO,),
+            expected_revision="dlz",
+            expected_mission_seq=15,
+            expected_armed=True,
         )
         for tick in range(2, 24):
             await mission.step(at_dlz(tick / 10, DroneMode.QLOITER, armed=True, landed=LandedState.IN_AIR))
@@ -374,13 +398,18 @@ def test_planned_dlz_departs_after_confirmation_or_ground_deadline(snapshot, con
             observation.drone_status.precision_target_acquired_at_s = 102.4
             await mission.step(observation)
         drone.request_mode.assert_called_with(
-            DroneMode.QLAND, expected_modes=(DroneMode.QLOITER,), expected_mission_seq=15, expected_armed=True
+            DroneMode.QLAND,
+            expected_modes=(DroneMode.QLOITER,),
+            expected_revision="dlz",
+            expected_mission_seq=15,
+            expected_armed=True,
         )
         descent = at_dlz(4.6, DroneMode.QLAND, armed=True, landed=LandedState.LANDING)
         descent.drone_status.precision_target_acquired_at_s = 102.4
         await mission.step(descent)
         landing.step.assert_awaited()
         await mission.step(at_dlz(5, DroneMode.QLAND, armed=True))
+        landing.stop.assert_awaited_once()
         await mission.step(at_dlz(5.1, DroneMode.QLAND, seq=0, armed=True))
         assert mission.current_state_name == "payload_transfer"
         await mission.step(at_dlz(5.2, DroneMode.QLAND, seq=0))
@@ -396,33 +425,60 @@ def test_planned_dlz_departs_after_confirmation_or_ground_deadline(snapshot, con
             assert drone.request_mode.call_count == 2
             departure_time += 0.1
         await mission.step(at_dlz(departure_time, DroneMode.QLAND, seq=0))
+        if mission.current_state_name == "mission_resumption" and drone.request_mode.call_count == 2:
+            await mission.step(at_dlz(departure_time + 0.01, DroneMode.QLAND, seq=0))
         drone.request_mode.assert_called_with(
-            DroneMode.QLOITER, expected_modes=(DroneMode.QLAND,), expected_mission_seq=0, expected_armed=False
+            DroneMode.QLOITER,
+            expected_modes=(DroneMode.QLAND,),
+            expected_revision="dlz",
+            expected_mission_seq=0,
+            expected_armed=False,
         )
         await mission.step(at_dlz(departure_time + 0.1, DroneMode.QLOITER, seq=0))
-        drone.request_ground_mission_item.assert_called_once_with(16, expected_seq=0)
+        drone.request_ground_mission_item.assert_called_once_with(16, expected_revision="dlz", expected_seq=0)
         await mission.step(at_dlz(departure_time + 0.2, DroneMode.QLOITER, seq=16))
-        drone.request_ground_arm.assert_called_once_with(True, expected_seq=16)
+        drone.request_ground_arm.assert_called_once_with(True, expected_revision="dlz", expected_seq=16)
         await mission.step(at_dlz(departure_time + 0.3, DroneMode.QLOITER, seq=16, armed=True))
         drone.request_mode.assert_called_with(
-            DroneMode.AUTO, expected_modes=(DroneMode.QLOITER,), expected_mission_seq=16, expected_armed=True
+            DroneMode.AUTO,
+            expected_modes=(DroneMode.QLOITER,),
+            expected_revision="dlz",
+            expected_mission_seq=16,
+            expected_armed=True,
         )
         await mission.step(at_dlz(departure_time + 0.4, DroneMode.AUTO, seq=16, armed=True))
-        assert mission.current_state_name == "vtol_takeoff"
+        assert mission.current_state_name == "mission_resumption"
+        await mission.step(at_dlz(departure_time + 0.5, DroneMode.AUTO, seq=16, armed=True, landed=LandedState.TAKEOFF))
+        assert mission.current_state_name == "standby"
+        assert repository.latest().phase is Phase.COMPLETED
+        landing.stop.assert_awaited_once()
+        # Do not re-open on departure, even if the same hold item reappears.
+        await mission.step(at_dlz(departure_time + 1, DroneMode.AUTO, armed=True, landed=LandedState.IN_AIR))
+        landing.start.assert_awaited_once()
+        # A new initial takeoff after an observation gap is enough, without waiting for RTB disarm.
+        await mission.step(MissionContext(captured_monotonic_s=200))
+        new_flight = snapshot(120, DroneMode.TAKEOFF, mission_seq=1)
+        new_flight.drone_status.position_timestamp_s = new_flight.captured_monotonic_s
+        await mission.step(new_flight)
+        await mission.step(at_dlz(160, DroneMode.AUTO, armed=True, landed=LandedState.IN_AIR))
+        assert mission.current_state_name == "precision_landing"
+        assert landing.start.await_count == 2
         await mission.close()
 
     asyncio.run(scenario())
 
 
-def test_manual_qland_does_not_restart_the_advanced_mission(snapshot):
+def test_manual_qland_does_not_restart_the_advanced_mission(snapshot, tmp_path):
     async def scenario():
         config = MissionConfiguration(
             precision_landing_item_seq=15, dlz_delivery=DlzDeliveryConfiguration(27.9780703, -82.0250184, 45.0)
         )
-        mission, landing, drone = build_mission(config)
-        await enter_landing(mission, snapshot)
+        mission, landing, drone = build_mission(config, SQLiteInterventionRepository(tmp_path / "db"))
+        await mission.step(snapshot(0, DroneMode.QLAND))
+        await mission.step(snapshot(0.1, DroneMode.QLAND))
+        landing.step.assert_awaited_once()
         await mission.step(snapshot(1, DroneMode.QLAND, landed=LandedState.ON_GROUND, armed=False, mission_seq=15))
-        assert mission.current_state_name == "idle"
+        assert mission.current_state_name == "standby"
         await mission.step(snapshot(60, DroneMode.QLAND, landed=LandedState.ON_GROUND, armed=False, mission_seq=15))
         landing.start.assert_awaited_once()
         drone.request_mode.assert_not_called()
@@ -432,7 +488,7 @@ def test_manual_qland_does_not_restart_the_advanced_mission(snapshot):
     asyncio.run(scenario())
 
 
-def test_dlz_ignores_unrelated_confirmation_and_retries_a_guarded_departure(snapshot):
+def test_dlz_ignores_unrelated_confirmation_and_retries_a_guarded_departure(snapshot, tmp_path):
     async def scenario():
         config = MissionConfiguration(
             precision_landing_item_seq=15,
@@ -440,10 +496,14 @@ def test_dlz_ignores_unrelated_confirmation_and_retries_a_guarded_departure(snap
         )
         drone = Mock(spec=Drone)
         drone.request_mode.side_effect = [False, True]
-        peer = Mock(spec=PayloadPeer)
-        peer.request_undock.return_value = CommandReceipt("deposit", accepted=True)
+        peer = Mock(spec=PayloadPeer, payload_id="cargo")
+        peer.request_undock.side_effect = lambda target, command_id: CommandReceipt(command_id, accepted=True)
         services = MissionServices(AsyncMock(spec=PrecisionLanding), drone, config, peer)
-        state = PayloadTransferState(services, touchdown_s=100, planned_delivery=True, mission_id=None)
+        repository = SQLiteInterventionRepository(tmp_path / "db")
+        manager = InterventionManager(repository, SimulatedOperation(Operation.DEPOSIT), "cargo")
+        manager.begin("dlz")
+        manager.touchdown(100, 44)  # One second elapsed before the first snapshot after reboot.
+        state = build_mission_orchestrator(MissionContext, services, repository=repository)
 
         def ground(now, events=()):
             observation = snapshot(now, DroneMode.QLAND, armed=False, landed=LandedState.ON_GROUND, mission_seq=0)
@@ -453,21 +513,27 @@ def test_dlz_ignores_unrelated_confirmation_and_retries_a_guarded_departure(snap
             status.position_timestamp_s = observation.captured_monotonic_s
             return replace(observation, payload_observations=events)
 
-        await state.exec(ground(1))
+        await state.step(ground(1))
         await asyncio.sleep(0)
         peer.request_undock.assert_awaited_once()
         unrelated = PayloadObservation("another payload", ParkingCompleted("deposit", Position(0, 0, 0)), 111)
         previous = PayloadObservation("cargo", ParkingCompleted("previous deposit", Position(0, 0, 0)), 111)
-        await state.exec(ground(44.9, (unrelated, previous)))
+        await state.step(ground(44.9, (unrelated, previous)))
         drone.request_mode.assert_not_called()
-        late = PayloadObservation("cargo", ParkingCompleted("deposit", Position(0, 0, 0)), 145)
-        await state.exec(ground(45, (late,)))
-        await state.exec(ground(45.1, (late,)))
+        late = PayloadObservation("cargo", ParkingCompleted(repository.latest().command_id, Position(0, 0, 0)), 145)
+        await state.step(ground(45, (late,)))
+        assert repository.latest().transfer is TransferStatus.TIMED_OUT
+        await state.step(ground(45.1, (late,)))
+        await state.step(ground(45.2, (late,)))
         assert drone.request_mode.call_count == 2
         drone.request_mode.assert_called_with(
-            DroneMode.QLOITER, expected_modes=(DroneMode.QLAND,), expected_mission_seq=0, expected_armed=False
+            DroneMode.QLOITER,
+            expected_modes=(DroneMode.QLAND,),
+            expected_revision="dlz",
+            expected_mission_seq=0,
+            expected_armed=False,
         )
         drone.request_ground_arm.assert_not_called()
-        await state.stop(ground(45.1))
+        await state.close()
 
     asyncio.run(scenario())

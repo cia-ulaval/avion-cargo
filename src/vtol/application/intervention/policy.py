@@ -83,7 +83,8 @@ def precision_landing(obs: Observation, previous: ApproachMemory, timeout_s: flo
         return transition(Phase.INTERRUPTED, "DLZ control withdrawn."), memory
     if result and result.status in (DispatchStatus.REJECTED, DispatchStatus.UNKNOWN):
         return transition(Phase.INTERRUPTED, "Flight request rejected or outcome unknown."), memory
-    if obs.condition is FlightCondition.DESCENDING and not landing and not hovering:
+    reacquiring = hovering and result.source is FlightCondition.DESCENDING and previous.centered_since_s is None
+    if obs.condition is FlightCondition.DESCENDING and not landing and not reacquiring:
         return transition(Phase.STANDBY, "External landing; visual assistance only."), memory
     if obs.touchdown:
         if landing and obs.condition is FlightCondition.DESCENDING:
@@ -109,7 +110,13 @@ def precision_landing(obs: Observation, previous: ApproachMemory, timeout_s: flo
         )
         if obs.altitude_m is not None and obs.altitude_m > 3 and lost:
             return request(Action.REQUEST_PRECISION_HOVER, "Reacquiring the target."), memory
-    if hovering and memory.centered_since_s is not None and memory.last_measurement_s - memory.centered_since_s >= 2:
+    if (
+        hovering
+        and memory.centered_since_s is not None
+        and memory.last_measurement_s - memory.centered_since_s >= 2
+        # Crossing the marker while still drifting is insufficient for descent.
+        and obs.ground_speed_mps < 0.2
+    ):
         return request(Action.REQUEST_LANDING, "Target stable. Requesting landing."), memory
     return wait("Tracking the landing target.", True), memory
 
@@ -128,6 +135,8 @@ def payload_transfer(obs: Observation) -> Decision:
 
 
 def resume(obs: Observation) -> Decision:
+    if obs.feedback and obs.feedback.status in (DispatchStatus.UNKNOWN, DispatchStatus.REJECTED):
+        return transition(Phase.INTERRUPTED, "Departure request rejected or outcome unknown.")
     if obs.interrupted or not obs.authorized or obs.departure is Departure.INTERRUPTED:
         return transition(Phase.INTERRUPTED, "Mission resumption interrupted.")
     if obs.departure is Departure.CONFIRMED:
