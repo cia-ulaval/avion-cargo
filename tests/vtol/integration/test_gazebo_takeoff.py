@@ -24,6 +24,7 @@ from vtol.application.mission.decisions import MissionProgressStatus
 from vtol.application.mission.interpretation import MissionInterpreter
 from vtol.application.mission.services import MissionServices
 from vtol.composition import build_mission_orchestrator
+from vtol.domain.mission.intervention import Phase, TransferStatus
 from vtol.domain.models import Pose3D
 from vtol.domain.tracking import TargetMeasurement
 from vtol.infrastructure.communication.mavlink.drone_mavlink_serial_connector import DroneMavlinkSerialConnector
@@ -618,10 +619,11 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         if render_camera:
             # Headless software rendering can advance SITL below real time.
             drone.status.heartbeat_timeout_s = 8.0
+        journal = SQLiteInterventionRepository(tmp_path / "interventions.sqlite3")
         orchestrator = build_mission_orchestrator(
             observe,
             MissionServices(landing, drone, config, payload),
-            repository=SQLiteInterventionRepository(tmp_path / "interventions.sqlite3"),
+            repository=journal,
             vision_period_s=1 / max(1, application.autolanding.camera_config.fps) if render_camera else None,
         )
         last_tick = 0.0
@@ -728,9 +730,17 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         )
         if confirm_deposit:
             assert payload.completion is not None
-            assert payload.completion.received_monotonic_s <= time.monotonic() < touchdown + config.dlz_delivery.ground_timeout_s
+            assert (
+                payload.completion.received_monotonic_s
+                <= time.monotonic()
+                < touchdown + config.dlz_delivery.ground_timeout_s
+            )
         else:
-            assert config.dlz_delivery.ground_timeout_s <= time.monotonic() - touchdown < config.dlz_delivery.ground_timeout_s + 8
+            assert (
+                config.dlz_delivery.ground_timeout_s
+                <= time.monotonic() - touchdown
+                < config.dlz_delivery.ground_timeout_s + 8
+            )
         simulation.phase = "return"
         simulation.until(
             lambda: simulation.latest["MISSION_CURRENT"].seq == mission.count() - 1,
@@ -752,6 +762,9 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         simulation.hold(3)
         assert simulation.pose["z"] < 0.3
         assert_runway_rollout(simulation)
+        visit = journal.latest()
+        assert visit is not None and visit.phase is Phase.COMPLETED and visit.command_id
+        assert visit.transfer is (TransferStatus.CONFIRMED if confirm_deposit else TransferStatus.TIMED_OUT)
     finally:
         if orchestrator is not None:
             runner.run(orchestrator.close())
