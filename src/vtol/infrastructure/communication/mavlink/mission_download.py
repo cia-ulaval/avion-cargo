@@ -108,14 +108,17 @@ class MissionDownload:
                 self._refresh_at = now + 2
                 return
             tx.items.append(PlanItem(message.seq, kind, lat, lon))
+            # ArduPlane synthesizes waypoint zero from AHRS home. It moves on disarm
+            # and is never an executable mission leg (AP_Mission::read_cmd_from_storage).
+            home = message.seq == 0 and message.command == mav.MAV_CMD_NAV_WAYPOINT
             # 'current' moves with the aircraft and must not change the plan revision.
             tx.fingerprint.append(
                 (
                     message.command,
                     message.frame,
-                    message.x,
-                    message.y,
-                    message.z,
+                    None if home else message.x,
+                    None if home else message.y,
+                    None if home else message.z,
                     message.param1,
                     message.param2,
                     message.param3,
