@@ -401,6 +401,22 @@ def test_tracking_starts_only_measurement_and_telemetry_workers(sample_drone_sta
     service.drone.close.assert_called_once_with()
 
 
+def test_target_publication_preserves_capture_time_and_rechecks_authorization(sample_drone_status):
+    drone = Mock()
+    service = build_service(drone)
+    status = sample_drone_status()
+    captured = time.monotonic() - 0.1
+    pose = Pose3D(0, 0, 2)
+    service.pose_buffer.get_tracking_result.return_value = detection(pose, captured)
+    assert service.publish_target_position(status, allowed=lambda: False) is None
+    drone.send_landing_target.assert_not_called()
+    assert service.publish_target_position(status, allowed=lambda: True).measured_s == captured
+    assert service.publish_target_position(status) is None
+    service.pose_buffer.get_tracking_result.return_value = detection(pose, captured - 0.01)
+    assert service.publish_target_position(status) is None
+    drone.send_landing_target.assert_called_once()
+
+
 def test_mission_publication_uses_supplied_status_without_polling_or_closing_shared_drone(sample_drone_status):
     status = sample_drone_status()
     drone = Mock()

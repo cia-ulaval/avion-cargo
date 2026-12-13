@@ -1,16 +1,19 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from vtol.application.mission.configuration import MissionConfiguration
 from vtol.domain.drone import Drone, DroneStatus
-from vtol.domain.models import Pose3D
 from vtol.domain.payload_peer import PayloadPeer
+from vtol.domain.tracking import TargetMeasurement
 
 
 class PrecisionLanding(Protocol):
     async def start(self) -> None: ...
 
-    async def step(self, status: DroneStatus) -> Pose3D | None: ...
+    async def step(
+        self, status: DroneStatus, *, allowed: Callable[[], bool] | None = None
+    ) -> TargetMeasurement | None: ...
 
     async def stop(self) -> None: ...
 

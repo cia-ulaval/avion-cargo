@@ -10,8 +10,7 @@ from vtol.application.autolanding.tracking_service import TrackingService
 from vtol.domain.buffer import DroneStatusBufferPort, FrameBufferPort, PoseBufferPort
 from vtol.domain.content_streamer import ContentStreamer
 from vtol.domain.drone import Drone, DroneStatus
-from vtol.domain.models import Pose3D
-from vtol.domain.tracking import TrackingStatus
+from vtol.domain.tracking import TargetMeasurement, TrackingStatus
 
 
 class DroneAutolandingService:
@@ -178,7 +177,9 @@ class DroneAutolandingService:
             self._stop_event.wait(max(0, waiting_period - (time.monotonic() - start_time)))
         self._raise_worker_failure()
 
-    def publish_target_position(self, drone_status: DroneStatus) -> Pose3D | None:
+    def publish_target_position(
+        self, drone_status: DroneStatus, *, allowed: Callable[[], bool] | None = None
+    ) -> TargetMeasurement | None:
         """Publish one fresh capture using telemetry supplied by the connection owner."""
         self._raise_worker_failure()
         self.drone_status_buffer.set_value(drone_status)
@@ -190,10 +191,12 @@ class DroneAutolandingService:
             and tracking.uav_pose is not None
             and tracking.captured_at_s is not None
             and 0 <= time.monotonic() - tracking.captured_at_s < 0.4
-            and tracking.captured_at_s != self._last_published_capture
+            and (self._last_published_capture is None or tracking.captured_at_s > self._last_published_capture)
             and drone_status.connected
         ):
             target = self.aruco_tracker.get_target()
+            if allowed is not None and not allowed():
+                return None
             self.drone.send_landing_target(
                 tracking.uav_pose,
                 (target.length, target.length),
@@ -201,7 +204,7 @@ class DroneAutolandingService:
                 captured_at_s=tracking.captured_at_s,
             )
             self._last_published_capture = tracking.captured_at_s
-            return tracking.uav_pose
+            return TargetMeasurement(tracking.uav_pose, tracking.captured_at_s)
         return None
 
     def track_target(self):

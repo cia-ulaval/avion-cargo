@@ -62,7 +62,7 @@ def test_cancelling_publication_waits_for_transport_operation_before_closing():
         release = Event()
         service = Mock(owns_drone=False)
 
-        def publish(_status):
+        def publish(_status, *, allowed):
             publishing.set()
             assert release.wait(timeout=2)
 
