@@ -80,9 +80,10 @@ après stabilisation. L’orchestrateur délègue l’exécution à un service q
 connaît le FC. La vision continue de transmettre les mesures de la cible
 pendant que le Pi attend la confirmation de la descente et du posé.
 
-Le [contrat de décision et d’exécution](decisions-intervention.md) précise les
-interfaces du profil DLZ, le traitement des réponses et les cas déjà testés.
-Les autres profils continuent d’utiliser leur cycle historique.
+Le [contrat de décision et d’exécution](decisions-intervention.md) est commun
+à tous les profils. Avec `mission.dlz_delivery`, le Pi supervise l’intervention
+complète sur la DLZ. En assistance seule, il peut demander la descente et
+fournir les mesures de la cible. Le FC garde la responsabilité du redécollage.
 
 ## Décisions à prendre jeudi
 
@@ -156,12 +157,13 @@ implémentation côté Pi.
 
 ## Avancement de la migration côté Pi
 
-- [x] **T5 — Isoler les décisions du Pi pour le profil DLZ.** Les
-  [règles de décision](../src/vtol/application/intervention/policy.py) utilisent
-  le moteur partagé et produisent une action, une transition ou une attente.
-  L’[orchestrateur](../src/vtol/application/mission/intervention_cycle.py)
-  coordonne les services. Le suivi de la cible et la vidéo sont actifs pendant
-  la même session. La publication des mesures a sa propre cadence.
+- [x] **T5 — Isoler les décisions du Pi pour tous les profils.** Les règles
+  de [la DLZ](../src/vtol/application/intervention/policy.py) et de
+  [l’assistance](../src/vtol/application/intervention/assistance.py) utilisent
+  le même moteur et produisent une action, une transition ou une attente.
+  L’[orchestrateur](../src/vtol/application/mission/orchestrator.py) pilote
+  le cycle choisi au démarrage. Les adaptateurs interprètent les modes et
+  les étapes de mission. Le suivi de la cible et la vidéo partagent une session.
 - [ ] **T6 — Fiabiliser les observations MAVLink.** Les horodatages de
   `MISSION_CURRENT` et de `MISSION_ITEM_REACHED` sont séparés. Un test
   reproduit l’item 15 périmé suivi de l’item atteint 14. La lecture du plan

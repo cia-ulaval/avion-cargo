@@ -1,8 +1,15 @@
 # Comment le Pi décide et exécute une action
 
-L’[architecture de mission](architecture-mission.md) retient l’option B.
-Le profil `mission.dlz_delivery` utilise ce cycle. La migration des autres
-profils reste indépendante.
+L’[architecture de mission](architecture-mission.md) retient l’option B pour
+tous les profils. Au démarrage, [la composition](../src/vtol/composition.py)
+choisit le cycle à fournir à `MissionOrchestrator` via `build_mission_orchestrator`. Les deux cycles utilisent
+le même moteur d’états, les mêmes contrats de décision et la même gestion
+de la caméra.
+
+| Configuration | Cycle | Responsabilités du Pi |
+| --- | --- | --- |
+| Sans `mission.dlz_delivery` | [AssistanceCycle](../src/vtol/application/mission/assistance_cycle.py) | Observer la sortie, demander la descente après un stationnaire continu ou assister un atterrissage déjà engagé. |
+| Avec `mission.dlz_delivery` | [InterventionCycle](../src/vtol/application/mission/intervention_cycle.py) | Préparer la vision à proximité, superviser le centrage et la descente, coordonner le transfert et la reprise. |
 
 ## Qui fait quoi
 
@@ -11,11 +18,34 @@ profils reste indépendante.
 | Observateur du vol | Fournir des mesures horodatées, leur validité et les faits observés. Distinguer une cible vue par la caméra d’une cible acquise par le FC. |
 | `InterventionManager` | Identifier l’intervention en cours et les actions autorisées. Conserver le choix du dépôt ou de la récupération. |
 | État actif | Appliquer les règles du Pi, notamment la durée de stabilisation. Produire une décision à partir des observations et de la mémoire de l’intervention. |
-| `MissionOrchestrator` | Superviser la session de vision. Enregistrer chaque demande ponctuelle, la confier une seule fois à l’exécuteur et intégrer son résultat à la prochaine observation. |
-| Service de vision | Gérer la caméra, le suivi et la diffusion vidéo pendant une même session. Publier les nouvelles mesures valides au rythme des détections lorsque le guidage est autorisé. |
+| `MissionOrchestrator` | Capturer une observation par étape, sérialiser les appels au cycle, signaler la progression et fermer le cycle à l’arrêt. |
+| Cycle du profil | Piloter la session de vision, transmettre chaque demande à l’exécuteur et intégrer son résultat à la prochaine observation. |
+| Service de vision | Gérer la caméra, le suivi et la diffusion vidéo pendant une même session. Publier les mesures valides lorsque le guidage est autorisé. |
 | Exécuteur et adaptateurs | Revérifier les préconditions au moment de l’envoi, appeler le service concerné et signaler le résultat. L’adaptateur ArduPilot connaît les modes, les waypoints et les messages MAVLink. |
 
+## Assistance à l’atterrissage
+
+L’[adaptateur ArduPlane](../src/vtol/infrastructure/flight/assistance.py)
+traduit la télémétrie en [observations d’assistance](../src/vtol/application/intervention/assistance.py).
+Le numéro d’étape configuré pour `AUTO` reste dans l’adaptateur. Il faut que
+l’étape soit actuelle, la configuration multicoptère confirmée et l’information
+de vol récente. Une entrée directe en `QLAND` permet aussi d’assister la descente.
+
+Après un stationnaire continu en `QLOITER`, le Pi vérifie les conditions
+à l’étape suivante. Il peut alors demander une seule fois l’atterrissage.
+Le délai de confirmation commence à la demande. Si le changement de mode
+du FC empêche l’envoi, le Pi attend un nouveau stationnaire complet avant
+de redemander la descente. Seule la télémétrie confirme la descente.
+
+La vision démarre après une nouvelle vérification de la descente et publie
+à chaque étape du cycle. Le posé confirmé ou la sortie de la phase de descente
+ferme la session. Les phases suivantes observent le FC jusqu’au retour à la
+base. Le port d’assistance ne fournit aucune commande de transfert ou de
+redécollage.
+
 ## Contrat de décision
+
+Le diagramme détaille l’intervention sur la DLZ.
 
 ```mermaid
 flowchart LR
@@ -51,7 +81,7 @@ D3K. Le champ `Decision.effect` contient au plus une action ou une transition.
 | `Transition(phase)` | Changer d’état sans envoyer de nouvelle commande. |
 
 `vision_required` indique si la session de vision doit rester active après
-la décision. L’orchestrateur ouvre ou ferme la session uniquement lorsque
+la décision. Le cycle ouvre ou ferme la session uniquement lorsque
 ce besoin change. Plusieurs décisions consécutives avec `True` gardent la
 même caméra ouverte, y compris pendant son initialisation.
 
@@ -64,12 +94,11 @@ Le FC ne renvoie pas l’identifiant local du Pi. L’association des refus repo
 sur le destinataire, la famille de commandes et l’horodatage.
 
 Le [moteur partagé](../src/shared/application/state_machine.py) appelle
-`exec()`, puis `next()`, avant de rendre la main à
-[l’orchestrateur](../src/vtol/application/mission/orchestrator.py).
-L’état conserve la décision calculée par `exec()`. Sa méthode `next()` lit
-uniquement la transition éventuelle et retourne sinon l’état courant.
-L’orchestrateur traite l’action éventuelle et conserve `MissionProgress`
-comme résultat public de `step()`. Les méthodes `start()` et `stop()` des
+`exec()`, puis `next()`, avant de rendre la main au cycle du profil.
+L’état conserve la décision calculée par `exec()`. Sa méthode `next()`
+applique la transition éventuelle sans réévaluer les règles.
+Le cycle traite l’action éventuelle. L’[orchestrateur](../src/vtol/application/mission/orchestrator.py)
+renvoie `MissionProgress` à chaque appel de `step()`. Les méthodes `start()` et `stop()` des
 états restent limitées à leur mémoire locale.
 
 ## Préparer la vision par proximité
