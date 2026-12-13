@@ -313,6 +313,28 @@ def test_mission_progress_and_landed_state_are_observed_separately(link):
     assert drone.status.vtol_state is VtolState.MULTICOPTER
 
 
+def test_item_reached_cannot_refresh_an_expired_current_item(link):
+    from vtol.application.mission.context import MissionContext
+
+    drone, connection, clock = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    clock.now += drone.status.heartbeat_timeout_s
+    drone._handle_message(heartbeat())
+    drone._handle_message(mavlink2.MAVLink_mission_item_reached_message(14))
+    execution = drone.get_mission_execution_status()
+    assert execution.last_reached_monotonic_s == clock.now
+    assert execution.last_reached_item_seq == 14
+    assert drone.status.connected
+    assert MissionContext(drone.status, execution).current_mission_item is None
+    assert not drone._mission_item_is_current(15)
+    clock.now += 0.1
+    drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    assert drone._mission_item_is_current(15)
+    assert drone.get_mission_execution_status().last_reached_monotonic_s == execution.last_reached_monotonic_s
+
+
 def test_mission_observations_are_invalidated_when_heartbeat_expires(link):
     from types import SimpleNamespace
 

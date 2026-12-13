@@ -63,9 +63,7 @@ class MissionContext:
 
     @property
     def current_mission_item(self) -> int | None:
-        updated = self.mission_execution_status.last_updated_monotonic_s
         status = self.drone_status
-        if status is not None and status.connected and updated is not None:
-            if 0 <= self.captured_monotonic_s - updated < status.heartbeat_timeout_s:
-                return self.mission_execution_status.current_item_seq
+        if status is not None and status.connected:
+            return self.mission_execution_status.current_at(self.captured_monotonic_s, status.heartbeat_timeout_s)
         return None

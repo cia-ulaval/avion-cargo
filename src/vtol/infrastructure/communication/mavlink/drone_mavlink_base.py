@@ -301,13 +301,7 @@ class DroneMavlinkBase(Drone):
             return True
 
     def _mission_item_is_current(self, seq: int) -> bool:
-        mission = self._mission_execution_status
-        updated = mission.last_updated_monotonic_s
-        return (
-            mission.current_item_seq == seq
-            and updated is not None
-            and 0 <= time.monotonic() - updated < self.status.heartbeat_timeout_s
-        )
+        return self._mission_execution_status.current_at(time.monotonic(), self.status.heartbeat_timeout_s) == seq
 
     def _can_command_on_ground(self, *, expected_seq: int, expected_armed: bool) -> bool:
         self._require_connected()
@@ -630,20 +624,17 @@ class DroneMavlinkBase(Drone):
         previous = self._mission_execution_status
         if mission_id is not None and previous.mission_id != mission_id:
             previous = MissionExecutionStatus(mission_id=mission_id)
-        self._mission_execution_status = MissionExecutionStatus(
+        self._mission_execution_status = replace(
+            previous,
             current_item_seq=int(message.seq),
-            last_reached_item_seq=previous.last_reached_item_seq,
             last_updated_monotonic_s=time.monotonic(),
-            mission_id=mission_id if mission_id is not None else previous.mission_id,
         )
 
     def _update_mission_item_reached(self, message) -> None:
-        previous = self._mission_execution_status
-        self._mission_execution_status = MissionExecutionStatus(
-            current_item_seq=previous.current_item_seq,
+        self._mission_execution_status = replace(
+            self._mission_execution_status,
             last_reached_item_seq=int(message.seq),
-            last_updated_monotonic_s=time.monotonic(),
-            mission_id=previous.mission_id,
+            last_reached_monotonic_s=time.monotonic(),
         )
 
     def _maintain_heartbeat(self) -> None:
