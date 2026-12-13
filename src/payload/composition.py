@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
@@ -8,6 +10,7 @@ from loguru import logger
 from payload.application.runtime import PayloadApplicationRuntime
 from payload.infrastructure.configuration import PayloadRuntimeConfiguration
 from payload.infrastructure.d3kble import D3kbleDistanceSensor, D3kblePlanePeer
+from payload.infrastructure.simulated_transfers import SimulatedTransfers
 from shared.infrastructure.d3kble import D3kbleMessageRouter
 
 
@@ -86,9 +89,15 @@ def build_payload_application(
             router,
             plane_peer_id=config.plane_peer_id,
         )
-        runtime = PayloadApplicationRuntime(
-            plane_peer, distance_sensor, simulated_undock_confirmation_s=config.simulated_undock_confirmation_s
-        )
+        transfers = None
+        if config.simulated_undock_confirmation_s is not None or config.simulated_dock_confirmation_s is not None:
+            transfers = SimulatedTransfers(
+                Path(os.environ.get("PAYLOAD_SIMULATION_DB", "data/simulated-transfers.sqlite3")),
+                config.payload_id,
+                undock_s=config.simulated_undock_confirmation_s,
+                dock_s=config.simulated_dock_confirmation_s,
+            )
+        runtime = PayloadApplicationRuntime(plane_peer, distance_sensor, transfers=transfers)
         return PayloadApplication(node, router, plane_peer, distance_sensor, runtime)
     except BaseException:
         if plane_peer is not None:
