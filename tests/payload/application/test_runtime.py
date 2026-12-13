@@ -1,6 +1,7 @@
 import asyncio
 
 from payload.application.runtime import PayloadApplicationRuntime
+from payload.infrastructure.simulated_transfers import SimulatedTransfers
 from shared.contracts.geometry import Position
 from shared.contracts.messages import (
     DockRequest,
@@ -57,7 +58,7 @@ def test_status_query_reports_unknown_instead_of_managing_payload_state() -> Non
     asyncio.run(scenario())
 
 
-def test_simulated_undock_acknowledges_then_reports_completion() -> None:
+def test_simulated_undock_acknowledges_then_reports_completion(tmp_path) -> None:
     async def scenario():
         target = Position(0, 0, 0)
         stop = asyncio.Event()
@@ -83,7 +84,8 @@ def test_simulated_undock_acknowledges_then_reports_completion() -> None:
                 yield await asyncio.Future()
 
         plane = SimulatedPlanePeer()
-        runtime = PayloadApplicationRuntime(plane, QuietDistanceSensor(), simulated_undock_confirmation_s=0.05)
+        transfers = SimulatedTransfers(tmp_path / "commands.db", "payload", undock_s=0.05, dock_s=None)
+        runtime = PayloadApplicationRuntime(plane, QuietDistanceSensor(), transfers=transfers)
         task = asyncio.create_task(runtime.run(stop))
         try:
             await asyncio.wait_for(acknowledged.wait(), timeout=1)

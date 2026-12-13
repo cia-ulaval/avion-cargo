@@ -298,6 +298,7 @@ class PayloadRuntimeConfiguration(PayloadRuntimeConfigurationValidation):
     baudrate: int = 460800
     ready_timeout_s: float = 10.0
     simulated_undock_confirmation_s: float | None = None
+    simulated_dock_confirmation_s: float | None = None
 
     @classmethod
     def from_file(cls, path: str | Path) -> PayloadRuntimeConfiguration:
@@ -305,6 +306,7 @@ class PayloadRuntimeConfiguration(PayloadRuntimeConfigurationValidation):
         config = cls(
             **common_fields,
             plane_peer_id=raw.get("plane_peer_id"),
+            simulated_dock_confirmation_s=raw.get("simulated_dock_confirmation_s"),
             simulated_undock_confirmation_s=raw.get("simulated_undock_confirmation_s"),
         )
         config.validate()
@@ -313,5 +315,7 @@ class PayloadRuntimeConfiguration(PayloadRuntimeConfigurationValidation):
     def validate(self) -> None:
         self.validate_common()
         integer(self.plane_peer_id, "plane_peer_id", minimum=1, maximum=65534)
+        if self.simulated_dock_confirmation_s is not None:
+            positive_number(self.simulated_dock_confirmation_s, "simulated_dock_confirmation_s")
         if self.simulated_undock_confirmation_s is not None:
             positive_number(self.simulated_undock_confirmation_s, "simulated_undock_confirmation_s")
