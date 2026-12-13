@@ -386,10 +386,25 @@ utilisent le temps simulé, du début du roulage à l'arrêt au retour.
 | `campagne.json` | Profils, nombre d'essais, guidage, dépôt et fichiers utilisés pour lancer les vols. |
 | `essais.csv` | Verdict pytest, bilan, motif, mesures et chemins vers le journal et la trace de chaque essai. |
 | `synthese.csv` | Validations, taux de réussite, temps moyen, médiane, écart-type, extrêmes et écart au premier profil. |
-| `synthese.png` | Réussite, temps simulé, précision sur la DLZ et écart de cap maximal au roulage. |
+| `synthese.png` | Réussite, temps simulé, écart au centre de la DLZ, marge des roues et écart de cap maximal au roulage. |
 | `comparatif.png` | Durée par phase et trajectoire de chaque vol mesurable. |
 | `roulage.png` | Trajectoire au sol et évolution de l'écart de cap entre le toucher et l'arrêt. Les pointillés indiquent les limites de 6 m et 20°. |
 | `mesures.json`, `sections.csv`, `trajectoire_*.csv` | Mesures détaillées, chronologie et coordonnées des vols mesurables. |
+
+Le rapport distingue deux mesures prises au même arrêt sur la DLZ, lorsque
+l'avion reste au sol à moins de 0,15 m/s pendant au moins 0,8 s.
+
+- `dlz_ecart_centre_m` mesure la distance horizontale entre l'origine du
+  modèle de l'avion et le centre du marqueur. Une valeur proche de zéro
+  indique un bon centrage.
+- `dlz_marge_roues_m` mesure la plus petite marge entre les centres des roues
+  projetés au sol et les bords de la DLZ. Une marge négative indique qu'au
+  moins un centre de roue dépasse un bord. La synthèse indique la moyenne
+  et le minimum des marges des vols validés.
+
+Les anciennes campagnes en mode `pose` visaient un point situé 75 cm au nord
+du centre. La relecture conserve les trajectoires enregistrées. Pour comparer
+les deux guidages sur la même cible, relancez les vols en mode `pose`.
 
 Les statistiques de performance utilisent uniquement les vols validés par
 pytest avec une trace exploitable. Le dénominateur du taux de réussite

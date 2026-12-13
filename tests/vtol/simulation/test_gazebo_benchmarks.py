@@ -15,10 +15,10 @@ from simulation import analyze_gazebo_trace as analyzer
 from simulation import gazebo_benchmark_runner as bench
 
 
-def sample_trace():
+def sample_trace(*, east_offset=0.0):
     """Minimal Gazebo samples through a full circuit, with a stationary DLZ and rollout."""
     rows = []
-    dlz = (58.672, 46.718)
+    dlz = (58.672 + east_offset, 46.718)
 
     def sample(x, y, z, seq, mode=10):
         telemetry = {
@@ -55,6 +55,16 @@ def sample_trace():
 def read_csv(path):
     with path.open() as stream:
         return list(csv.DictReader(stream))
+
+
+def test_center_distance_and_wheel_margin_are_distinct_at_the_same_stop():
+    centered = analyzer.analyze_flight(json.loads(sample_trace())).metrics
+    outside = analyzer.analyze_flight(json.loads(sample_trace(east_offset=1.1))).metrics
+    assert centered["dlz_ecart_centre_m"] == pytest.approx(0)
+    assert centered["dlz_marge_roues_m"] > 1
+    assert outside["dlz_ecart_centre_m"] == pytest.approx(1.1)
+    assert outside["dlz_marge_roues_m"] == pytest.approx(centered["dlz_marge_roues_m"] - 1.1)
+    assert outside["dlz_marge_roues_m"] < 0
 
 
 def test_profiles_and_plan_are_isolated_from_the_parent_environment(monkeypatch):
@@ -159,7 +169,8 @@ def test_single_profile_success_with_repeated_flights(tmp_path, monkeypatch):
         assert env["GAZEBO_ADVANCED_CAMERA"] == "0" and deposit == "confirmed"
         traces = directory / "pytest" / "my-flight"
         traces.mkdir(parents=True)
-        (traces / "trace.json.gz").write_bytes(gzip.compress(sample_trace()))
+        offset = 0.25 if directory.name == "essai-2" else 0.0
+        (traces / "trace.json.gz").write_bytes(gzip.compress(sample_trace(east_offset=offset)))
         (directory / "pytest.xml").write_text("<testsuite><testcase/></testsuite>")
         (directory / "exit-code").write_text("0")
 
@@ -170,6 +181,12 @@ def test_single_profile_success_with_repeated_flights(tmp_path, monkeypatch):
     assert profile["valides"] == profile["essais"] == "2"
     assert float(profile["temps_ecart_type_s"]) == 0
     assert float(profile["reussite_pct"]) == 100
+    trials = read_csv(campaign / "essais.csv")
+    assert [float(row["dlz_ecart_centre_m"]) for row in trials] == pytest.approx([0, 0.25])
+    margins = [float(row["dlz_marge_roues_m"]) for row in trials]
+    assert float(profile["ecart_dlz_moyen_m"]) == pytest.approx(0.125)
+    assert float(profile["marge_roues_dlz_min_m"]) == min(margins)
+    assert float(profile["marge_roues_dlz_moyenne_m"]) == pytest.approx(sum(margins) / 2)
 
 
 @pytest.mark.parametrize(
@@ -250,6 +267,7 @@ def test_missing_trace_cannot_be_counted_as_success(tmp_path):
     bench.write_report([trial], tmp_path)
     assert (tmp_path / "synthese.png").is_file()
     assert read_csv(tmp_path / "synthese.csv")[0]["temps_median_s"] == ""
+    assert read_csv(tmp_path / "synthese.csv")[0]["marge_roues_dlz_min_m"] == ""
 
 
 def test_duplicate_traces_and_failed_process_cannot_produce_a_false_success(tmp_path):

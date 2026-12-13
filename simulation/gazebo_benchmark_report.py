@@ -41,6 +41,7 @@ class Trial:
 def summary(profile, trials):
     valid = [trial.metrics for trial in trials if trial.valid]
     times = [row["temps_s"] for row in valid]
+    wheel_margins = [row["dlz_marge_roues_m"] for row in valid]
     return dict(
         profil=profile,
         essais=len(trials),
@@ -57,6 +58,8 @@ def summary(profile, trials):
         temps_max_s=max(times, default=None),
         distance_moyenne_m=mean(row["distance_horizontale_m"] for row in valid) if valid else None,
         ecart_dlz_moyen_m=mean(row["dlz_ecart_centre_m"] for row in valid) if valid else None,
+        marge_roues_dlz_moyenne_m=mean(wheel_margins) if wheel_margins else None,
+        marge_roues_dlz_min_m=min(wheel_margins, default=None),
         cap_roulage_max_deg=max((row["cap_roulage_retour_ecart_max_deg"] for row in valid), default=None),
         valides_sous_4_min=sum(value < 240 for value in times),
     )
@@ -78,10 +81,14 @@ def plot_summary(groups, output):
     from matplotlib.ticker import PercentFormatter
 
     colors = {"validé": "#087f73", "rejeté": "#c44938", "incomplet": "#d59018", "erreur": "#64748b"}
-    fig, axes = plt.subplots(2, 2, figsize=(13, 5.5 + 0.7 * len(groups)), layout="constrained")
+    fig, axes = plt.subplot_mosaic(
+        [["rates", "rates"], ["duration", "heading"], ["center", "wheels"]],
+        figsize=(13, 7 + len(groups)),
+        layout="constrained",
+    )
     fig.suptitle("Paradise Advanced   ·   Bilan des essais", fontsize=17, fontweight="bold", color="#173353")
-    rates, *charts = axes.flat
-    for axis in axes.flat:
+    rates = axes["rates"]
+    for axis in axes.values():
         axis.set_ylim(len(groups) - 0.5, -0.5)
         axis.set_yticks(range(len(groups)), list(groups))
         axis.spines[:].set_visible(False)
@@ -110,11 +117,13 @@ def plot_summary(groups, output):
     )
 
     metrics = (
-        ("temps_s", "Durée de la mission", 240, "s"),
-        ("dlz_ecart_centre_m", "Distance au centre de la DLZ à l’arrêt", 1, "m"),
-        ("cap_roulage_retour_ecart_max_deg", "Écart de cap maximal au roulage retour", 20, "°"),
+        ("duration", "temps_s", "Durée de la mission", 240, "s"),
+        ("heading", "cap_roulage_retour_ecart_max_deg", "Écart de cap maximal au roulage retour", 20, "°"),
+        ("center", "dlz_ecart_centre_m", "DLZ · Distance au centre à l’arrêt", 1, "m"),
+        ("wheels", "dlz_marge_roues_m", "DLZ · Marge des roues à l’arrêt", 0, "m"),
     )
-    for axis, (field, title, limit, unit) in zip(charts, metrics):
+    for panel, field, title, limit, unit in metrics:
+        axis = axes[panel]
         axis.set_title(f"{title} ({unit})", loc="left", fontweight="bold")
         if not any(t.result for group in groups.values() for t in group):
             axis.set_xticks([])
@@ -122,9 +131,10 @@ def plot_summary(groups, output):
             continue
         axis.axvline(limit, color="#8797aa", ls="--", lw=1)
         labels = []
+        precision = 3 if unit == "m" else 2
         for i, (profile, group) in enumerate(groups.items()):
             values = [trial.metrics[field] for trial in group if trial.valid]
-            med = f"{median(values):.2f}".replace(".", ",") if values else None
+            med = f"{median(values):.{precision}f}".replace(".", ",") if values else None
             labels.append(f"{profile}\nMéd. {med} {unit}" if values else profile)
             for j, trial in enumerate(group):
                 if trial.result:
@@ -139,8 +149,9 @@ def plot_summary(groups, output):
                         linewidths=0.5,
                     )
         axis.set_yticklabels(labels)
-        axis.set_xlabel(f"Médiane des essais validés   ·   Repère à {limit} {unit}", fontsize=9)
-        if field != "temps_s":
+        reference = "0 m au bord, négatif à l’extérieur" if panel == "wheels" else f"Repère à {limit} {unit}"
+        axis.set_xlabel(f"Médiane des essais validés   ·   {reference}", fontsize=9)
+        if panel in ("center", "heading"):
             axis.set_xlim(left=-0.03 * axis.get_xlim()[1])
     fig.savefig(output / "synthese.png", dpi=160)
     plt.close(fig)
@@ -160,6 +171,7 @@ def write_report(trials, output):
                 temps_s=trial.metrics.get("temps_s"),
                 distance_horizontale_m=trial.metrics.get("distance_horizontale_m"),
                 dlz_ecart_centre_m=trial.metrics.get("dlz_ecart_centre_m"),
+                dlz_marge_roues_m=trial.metrics.get("dlz_marge_roues_m"),
                 cap_roulage_max_deg=trial.metrics.get("cap_roulage_retour_ecart_max_deg"),
                 motif=trial.reason,
                 erreur_analyse=trial.analysis_error,
