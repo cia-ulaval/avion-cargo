@@ -278,6 +278,7 @@ class DroneMavlinkBase(Drone):
         expected_modes: tuple[DroneMode, ...] | None = None,
         expected_mission_seq: int | None = None,
         expected_armed: bool | None = None,
+        expected_revision: str | None = None,
     ) -> bool:
         with self._lock:
             self._require_connected()
@@ -288,7 +289,9 @@ class DroneMavlinkBase(Drone):
                 raise RuntimeError("Cannot change mode without a fresh autopilot heartbeat")
             if expected_modes is not None and self.status.mode not in expected_modes:
                 return False
-            if expected_mission_seq is not None and not self._mission_item_is_current(expected_mission_seq):
+            if expected_mission_seq is not None and not self._mission_item_is_current(
+                expected_mission_seq, expected_revision
+            ):
                 return False
             if expected_armed is not None and self.status.armed != expected_armed:
                 return False
@@ -311,10 +314,14 @@ class DroneMavlinkBase(Drone):
             )
             return True
 
-    def _mission_item_is_current(self, seq: int) -> bool:
+    def _mission_item_is_current(self, seq: int, expected_revision: str | None = None) -> bool:
+        # _update_status can have invalidated the plan between a decision and its execution.
+        if expected_revision is not None:
+            if not self._plans or not self._plans.plan or self._plans.plan.revision != expected_revision:
+                return False
         return self._mission_execution_status.current_at(time.monotonic(), self.status.heartbeat_timeout_s) == seq
 
-    def _can_command_on_ground(self, *, expected_seq: int, expected_armed: bool) -> bool:
+    def _can_command_on_ground(self, *, expected_seq: int, expected_armed: bool, expected_revision: str | None) -> bool:
         self._require_connected()
         self._update_status()
         landed_at = self.status.landed_state_timestamp_s
@@ -325,19 +332,23 @@ class DroneMavlinkBase(Drone):
             and self.status.landed_state is LandedState.ON_GROUND
             and landed_at is not None
             and 0 <= time.monotonic() - landed_at < self.status.heartbeat_timeout_s
-            and self._mission_item_is_current(expected_seq)
+            and self._mission_item_is_current(expected_seq, expected_revision)
         )
 
-    def request_ground_mission_item(self, seq: int, *, expected_seq: int) -> bool:
+    def request_ground_mission_item(self, seq: int, *, expected_seq: int, expected_revision: str | None = None) -> bool:
         with self._lock:
-            if not self._can_command_on_ground(expected_seq=expected_seq, expected_armed=False):
+            if not self._can_command_on_ground(
+                expected_seq=expected_seq, expected_revision=expected_revision, expected_armed=False
+            ):
                 return False
             self.connection.mav.mission_set_current_send(self._target_system, self._target_component, seq)
             return True
 
-    def request_ground_arm(self, armed: bool, *, expected_seq: int) -> bool:
+    def request_ground_arm(self, armed: bool, *, expected_seq: int, expected_revision: str | None = None) -> bool:
         with self._lock:
-            if not self._can_command_on_ground(expected_seq=expected_seq, expected_armed=not armed):
+            if not self._can_command_on_ground(
+                expected_seq=expected_seq, expected_revision=expected_revision, expected_armed=not armed
+            ):
                 return False
             self.connection.mav.command_long_send(
                 self._target_system,
@@ -354,11 +365,13 @@ class DroneMavlinkBase(Drone):
             )
             return True
 
-    def request_precision_loiter(self, enabled: bool, *, expected_seq: int) -> bool:
+    def request_precision_loiter(
+        self, enabled: bool, *, expected_seq: int, expected_revision: str | None = None
+    ) -> bool:
         with self._lock:
             self._require_connected()
             self._update_status()
-            if not self.status.connected or not self._mission_item_is_current(expected_seq):
+            if not self.status.connected or not self._mission_item_is_current(expected_seq, expected_revision):
                 return False
             self.connection.mav.command_long_send(
                 self._target_system,
@@ -375,7 +388,7 @@ class DroneMavlinkBase(Drone):
             )
             return True
 
-    def hold_qloiter_altitude(self, *, expected_seq: int) -> bool:
+    def hold_qloiter_altitude(self, *, expected_seq: int, expected_revision: str | None = None) -> bool:
         with self._lock:
             self._require_connected()
             self._update_status()
@@ -383,7 +396,7 @@ class DroneMavlinkBase(Drone):
                 not self.status.connected
                 or not self.status.armed
                 or self.status.mode not in (DroneMode.AUTO, DroneMode.QLOITER, DroneMode.QLAND)
-                or not self._mission_item_is_current(expected_seq)
+                or not self._mission_item_is_current(expected_seq, expected_revision)
             ):
                 return False
             parameters = self._flight_parameters

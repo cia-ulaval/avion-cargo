@@ -182,23 +182,26 @@ class Drone(ABC):
         expected_modes: tuple[DroneMode, ...] | None = None,
         expected_mission_seq: int | None = None,
         expected_armed: bool | None = None,
+        expected_revision: str | None = None,
     ) -> bool:
         """Request a mode; its application must be confirmed through telemetry."""
         raise NotImplementedError("This drone adapter does not support mode changes")
 
-    def request_ground_mission_item(self, seq: int, *, expected_seq: int) -> bool:
+    def request_ground_mission_item(self, seq: int, *, expected_seq: int, expected_revision: str | None = None) -> bool:
         """Select a mission item while disarmed on the ground in QLOITER."""
         raise NotImplementedError("This drone adapter does not support mission item selection")
 
-    def request_ground_arm(self, armed: bool, *, expected_seq: int) -> bool:
+    def request_ground_arm(self, armed: bool, *, expected_seq: int, expected_revision: str | None = None) -> bool:
         """Request normal arming or disarming on the ground in QLOITER."""
         raise NotImplementedError("This drone adapter does not support ground arming")
 
-    def request_precision_loiter(self, enabled: bool, *, expected_seq: int) -> bool:
+    def request_precision_loiter(
+        self, enabled: bool, *, expected_seq: int, expected_revision: str | None = None
+    ) -> bool:
         """Set the flight controller's precision-loiter auxiliary function."""
         raise NotImplementedError("This drone adapter does not support precision loiter")
 
-    def hold_qloiter_altitude(self, *, expected_seq: int) -> bool:
+    def hold_qloiter_altitude(self, *, expected_seq: int, expected_revision: str | None = None) -> bool:
         """Apply neutral throttle for the managed precision loiter, after checking RC configuration."""
         raise NotImplementedError("This drone adapter does not support controlled hover throttle")
 
