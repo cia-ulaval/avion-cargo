@@ -13,6 +13,11 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 
+if __package__:
+    from .gazebo_dlz import DlzCenter
+else:  # Direct invocation with python simulation/analyze_gazebo_trace.py
+    from gazebo_dlz import DlzCenter
+
 SIMULATION = Path(__file__).resolve().parent
 RUNWAY_WIDTH_M = 15
 RUNWAY_END_M = 195
@@ -89,7 +94,7 @@ def analyze_flight(data):
     east, north, height = (pose[axis] for axis in ("x", "y", "z"))
     along = east * math.cos(runway_yaw) + north * math.sin(runway_yaw)
     across = -east * math.sin(runway_yaw) + north * math.cos(runway_yaw)
-    dlz_east, dlz_north = map(float, world.findtext("include[name='faruco_dlz']/pose").split()[:2])
+    dlz = DlzCenter.from_world(world)
 
     # Estimate support height and lateral clearance using the simulated tyres.
     yaw = pose["yaw"] - runway_yaw
@@ -113,7 +118,7 @@ def analyze_flight(data):
 
     v_along, v_across, v_up = map(velocity, (along, across, height))
     speed = np.hypot(v_along, v_across)
-    dlz_error = np.hypot(east - dlz_east, north - dlz_north)
+    dlz_error = np.hypot(east - dlz.east, north - dlz.north)
     mode = mav("HEARTBEAT", "custom_mode")
     armed = mav("HEARTBEAT", "base_mode", missing=0) & 128 != 0
     seq = mav("MISSION_CURRENT", "seq")
@@ -216,7 +221,7 @@ def analyze_flight(data):
     wheel_east = gear_along[:, dlz_stop] * math.cos(runway_yaw) - gear_across[:, dlz_stop] * math.sin(runway_yaw)
     wheel_north = gear_along[:, dlz_stop] * math.sin(runway_yaw) + gear_across[:, dlz_stop] * math.cos(runway_yaw)
     dlz_wheel_margin = DLZ_HALF_WIDTH_M - max(
-        np.max(np.abs(wheel_east - dlz_east)), np.max(np.abs(wheel_north - dlz_north))
+        np.max(np.abs(wheel_east - dlz.east)), np.max(np.abs(wheel_north - dlz.north))
     )
     metrics = dict(
         temps_s=float(t[finish] - t[start]),

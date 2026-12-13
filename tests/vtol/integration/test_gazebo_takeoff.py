@@ -19,6 +19,7 @@ from pymavlink import mavutil, mavwp
 from pymavlink.rotmat import Matrix3, Vector3
 
 from shared.contracts.messages import CommandReceipt, ParkingCompleted
+from simulation.gazebo_dlz import DlzCenter
 from vtol.application.mission.context import MissionContext, PayloadObservation
 from vtol.application.mission.decisions import MissionProgressStatus
 from vtol.application.mission.interpretation import MissionInterpreter
@@ -527,26 +528,24 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         payload_config = json.loads((configs / "main_payload_config.json").read_text())
         confirmation_delay = payload_config["simulated_undock_confirmation_s"]
         world = ET.parse(WORLD).getroot().find("world")
-        dlz = next(include for include in world.findall("include") if include.findtext("name") == "faruco_dlz")
-        east, north = map(float, dlz.findtext("pose").split()[:2])
-        marker_north = north + 0.75
+        dlz = DlzCenter.from_world(world)
+        marker_length = application.autolanding.targeted_marker.length
 
         class LandingTarget:
             async def start(self):
                 pass
 
             async def step(self, status, *, allowed):
-                pose = simulation.pose
-                height = pose["z"]
-                if not 0.4 < height < 15:
+                relative = Vector3(*dlz.relative_ned(simulation.pose))
+                if not 0.4 < relative.z < 15:
                     return
                 attitude = simulation.latest["ATTITUDE"]
                 rotation = Matrix3()
                 rotation.from_euler(attitude.roll, attitude.pitch, attitude.yaw)
-                target = rotation.transposed() * Vector3(marker_north - pose["y"], east - pose["x"], height)
+                target = rotation.transposed() * relative
                 if target.z > 0 and allowed():
                     position = Pose3D(target.x, target.y, target.z)
-                    drone.send_landing_target(position, (1.78, 1.78))
+                    drone.send_landing_target(position, (marker_length, marker_length))
                     return TargetMeasurement(position, last_tick)
                 return None
 
@@ -717,7 +716,7 @@ def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_de
         ]
         hover_height = mission.wp(dlz_landing).z
         assert hover_altitudes and all(abs(height - hover_height) < 1.2 for height in hover_altitudes)
-        assert math.hypot(simulation.pose["x"] - east, simulation.pose["y"] - north) < 1.0
+        assert math.hypot(simulation.pose["x"] - dlz.east, simulation.pose["y"] - dlz.north) < 1.0
         assert touchdown is not None
         simulation.phase = "payload_stop"
         simulation.until(

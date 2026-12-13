@@ -357,9 +357,11 @@ bash simulation/benchmark_gazebo_missions.sh reference vtol-bas -n 2 --dry-run
 - `-n` ou `--runs` fixe le nombre d'essais par profil, trois par défaut.
   Un vol rejeté compte comme un essai et reste dans le rapport.
 - `--guidance camera` utilise la caméra Gazebo à 12 Hz et FArUco par défaut.
-  `--guidance pose` remplace la détection par la pose simulée. Le réglage
-  choisi s'applique à toute la campagne. Pour reproduire les trois premiers
-  vols du tableau historique, utilisez `pose`.
+  `--guidance pose` calcule la position relative de la cible à partir de la
+  pose simulée de l'avion. Les deux modes visent le centre de `faruco_dlz`
+  défini dans le [monde Gazebo](worlds/paradise_vtol_payload_faruco.sdf)
+  et utilisent la taille du marqueur du [profil du compagnon](config/main_vtol_config.json).
+  Le réglage choisi s'applique à toute la campagne.
 - `--deposit confirmed` simule par défaut la confirmation après 10 s sur
   l'horloge Gazebo. `--deposit timeout` teste la reprise sans réponse de
   la charge. Le délai d'abandon du compagnon utilise son horloge monotone.
