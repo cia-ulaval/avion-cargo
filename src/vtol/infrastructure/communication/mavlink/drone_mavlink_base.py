@@ -15,6 +15,7 @@ from vtol.domain.models import Pose3D
 from vtol.domain.rigid_transform import RigidTransform
 
 from .mavlink_connection_params import MavlinkConnectionParams
+from .mission_download import MissionDownload
 
 
 class DroneMavlinkBase(Drone):
@@ -28,6 +29,7 @@ class DroneMavlinkBase(Drone):
         :param params:
         """
         self.parameters = params
+        self._plans = MissionDownload() if params.read_mission_plan else None
         self.connection: Optional[mavutil.mavfile] = None
         self._lock = RLock()
         self._target_system: int | None = None
@@ -118,6 +120,8 @@ class DroneMavlinkBase(Drone):
             self.status.landed_state_timestamp_s = None
             self.status.vtol_state = VtolState.UNKNOWN
             self._mission_execution_status = MissionExecutionStatus()
+            if self._plans:
+                self._plans.invalidate()
             self._target_system = self._target_component = None
             self._last_sent_heartbeat_s = None
             self._flight_parameters.clear()
@@ -153,6 +157,9 @@ class DroneMavlinkBase(Drone):
                 else:
                     logger.warning("MAVLink heartbeat expired; vehicle connection lost")
                     self._mission_execution_status = MissionExecutionStatus()
+                    if self._plans:
+                        self._plans.invalidate()
+                    self.status.precision_target_acquired_at_s = None
                     self.status.landed_state = LandedState.UNKNOWN
                     self.status.landed_state_timestamp_s = None
                     self.status.mode_since_monotonic_s = None
@@ -161,10 +168,14 @@ class DroneMavlinkBase(Drone):
                     self.connection.target_system = None
                     self.connection.target_component = None
                 self._link_was_alive = alive
+            if alive and self._plans:
+                self._plans.poll(self.connection, (self._target_system, self._target_component), time.monotonic())
             return replace(self.status)
 
     def get_mission_execution_status(self) -> MissionExecutionStatus:
         with self._lock:
+            if self._plans:
+                return replace(self._mission_execution_status, plan=self._plans.plan)
             return self._mission_execution_status
 
     def send_landing_target(
@@ -583,6 +594,10 @@ class DroneMavlinkBase(Drone):
             self.status.landed_state = LandedState.from_mavlink(int(message.landed_state))
         elif message_type == "MISSION_CURRENT":
             self._update_mission_current(message)
+        elif self._plans and message_type in ("MISSION_COUNT", "MISSION_ITEM_INT"):
+            self._plans.receive(
+                self.connection, (self._target_system, self._target_component), message, time.monotonic()
+            )
         elif message_type == "MISSION_ITEM_REACHED":
             self._update_mission_item_reached(message)
         elif message_type == "ATTITUDE":
@@ -629,6 +644,8 @@ class DroneMavlinkBase(Drone):
             current_item_seq=int(message.seq),
             last_updated_monotonic_s=time.monotonic(),
         )
+        if self._plans:
+            self._plans.observe_cursor(self._mission_execution_status.mission_id, getattr(message, "total", None))
 
     def _update_mission_item_reached(self, message) -> None:
         self._mission_execution_status = replace(
