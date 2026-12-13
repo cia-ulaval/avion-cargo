@@ -105,17 +105,17 @@ class D3kblePayloadPeer(PayloadPeer):
         finally:
             self._events_active = False
 
-    async def request_undock(self, target_position: Position) -> CommandReceipt:
+    async def request_undock(self, target_position: Position, *, command_id: str | None = None) -> CommandReceipt:
         await self.start()
-        command_id = uuid.uuid4().hex
+        command_id = command_id or uuid.uuid4().hex
         response = await self._request(encode_undock_request(command_id, target_position), "undock")
         receipt = decode_command_receipt(response)
         self._validate_receipt(receipt, command_id)
         return receipt
 
-    async def request_dock(self) -> CommandReceipt:
+    async def request_dock(self, *, command_id: str | None = None) -> CommandReceipt:
         await self.start()
-        command_id = uuid.uuid4().hex
+        command_id = command_id or uuid.uuid4().hex
         response = await self._request(encode_dock_request(command_id), "dock")
         receipt = decode_command_receipt(response)
         self._validate_receipt(receipt, command_id)
