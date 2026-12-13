@@ -313,6 +313,24 @@ def test_mission_progress_and_landed_state_are_observed_separately(link):
     assert drone.status.vtol_state is VtolState.MULTICOPTER
 
 
+def test_replaced_plan_blocks_a_command_at_the_same_mission_item(link):
+    from vtol.domain.mission.plan import FlightPlan
+    from vtol.infrastructure.communication.mavlink.mission_download import MissionDownload
+
+    drone, connection, _ = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    drone._plans = MissionDownload()
+    drone._plans.plan = FlightPlan("new", ())
+    assert drone._mission_item_is_current(15, "new")
+    before = len(connection.outgoing)
+    assert not drone.request_mode(DroneMode.QLAND, expected_mission_seq=15, expected_revision="old")
+    drone._plans.invalidate()
+    assert not drone.request_precision_loiter(True, expected_seq=15, expected_revision="new")
+    assert len(connection.outgoing) == before
+
+
 def test_item_reached_cannot_refresh_an_expired_current_item(link):
     from vtol.application.mission.context import MissionContext
 
