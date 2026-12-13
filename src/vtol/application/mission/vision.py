@@ -60,10 +60,15 @@ class VisionSession:
         if self._active == required:
             return
         if required:
-            await self._landing.start()
+            try:
+                await self._landing.start()
+            except BaseException:
+                # The camera or stream may have started before the failure.
+                await self._landing.stop()
+                raise
             self._active = True
             if self._period is not None:
-                self._worker = asyncio.create_task(self._run(), name="dlz-target-publication")
+                self._worker = asyncio.create_task(self._run(), name="mission-target-publication")
         else:
             await self.close()
 

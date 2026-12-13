@@ -2,8 +2,11 @@
 
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import Generic, TypeVar
 
-from vtol.domain.mission.intervention import Phase, TransferStatus
+from vtol.domain.mission.intervention import TransferStatus
+
+PhaseT = TypeVar("PhaseT", bound=Enum)
 
 
 class FlightCondition(Enum):
@@ -19,6 +22,7 @@ class DispatchStatus(Enum):
     SENT = auto()
     REJECTED = auto()
     UNKNOWN = auto()
+    PENDING = auto()
 
 
 class Departure(Enum):
@@ -42,6 +46,7 @@ class Feedback:
     requested_at_s: float
     source: FlightCondition = FlightCondition.UNAVAILABLE
     action_id: str | None = None
+    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,13 +75,13 @@ class Observation:
 
 
 @dataclass(frozen=True, slots=True)
-class Transition:
-    target: Phase
+class Transition(Generic[PhaseT]):
+    target: PhaseT
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Decision:
+class Decision(Generic[PhaseT]):
     description: str
     vision_required: bool
-    effect: Action | Transition | None = None
+    effect: Action | Transition[PhaseT] | None = None
     failed: bool = False

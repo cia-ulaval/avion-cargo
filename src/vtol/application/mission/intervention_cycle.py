@@ -42,7 +42,6 @@ class InterventionCycle:
         self._transfer = transfer
         self._vision = vision
         self._executor = ActionExecutor(manager, control, transfer)
-        self._stepping = False
         self._timeout = config.mode_change_timeout_s
         self._ground_timeout = config.dlz_delivery.ground_timeout_s
         self._feedback: Feedback | None = None
@@ -50,9 +49,8 @@ class InterventionCycle:
         self._machine = self._create_machine(Phase.STANDBY)
         self._recovered = not manager.available
         self._failure: str | None = None
-        self._closed = False
 
-    def _create_machine(self, phase: Phase) -> StateMachine[Observation, Decision]:
+    def _create_machine(self, phase: Phase) -> StateMachine[Observation, Decision[Phase]]:
         self._phase = phase
         return StateMachine(InterventionState(phase, self._timeout))
 
@@ -169,12 +167,7 @@ class InterventionCycle:
         return MissionProgress(_SECTIONS.get(phase), status, decision.description)
 
     async def step(self, snapshot: MissionContext) -> MissionProgress:
-        if self._closed:
-            raise RuntimeError("Intervention cycle is closed")
-        if self._stepping:
-            raise RuntimeError("Intervention step already in progress")
         if not self._failure:
-            self._stepping = True
             try:
                 return await self._step(snapshot)
             except Exception as exc:
@@ -185,16 +178,9 @@ class InterventionCycle:
                 finally:
                     await self._transfer.close()
                     await self._vision.close()
-            finally:
-                self._stepping = False
         return MissionProgress(None, MissionProgressStatus.FAILED, self._failure)
 
     async def close(self):
-        if self._closed:
-            return
-        if self._stepping:
-            raise RuntimeError("Cannot close the intervention during a step")
-        self._closed = True
         try:
             await self._machine.close(self._last)
             await self._control.release()

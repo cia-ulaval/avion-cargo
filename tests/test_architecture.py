@@ -53,9 +53,14 @@ LAYER_RULES = (
             "vtol.domain.mission.plan",
             "vtol.domain.payload_peer",
             "shared.infrastructure",
+            "asyncio",
             "pymavlink",
             "sqlite3",
         },
+    ),
+    (
+        "vtol/application/mission",
+        {"vtol.domain.drone.DroneMode", "vtol.domain.drone.VtolState", "pymavlink"},
     ),
     (
         "payload/domain",
@@ -87,7 +92,8 @@ def test_core_imports_follow_layer_boundaries(relative_root: str, forbidden: set
                 imports = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 module = "." * node.level + (node.module or "")
-                imports = [importlib.util.resolve_name(module, package)]
+                source = importlib.util.resolve_name(module, package)
+                imports = [source, *(f"{source}.{alias.name}" for alias in node.names)]
             else:
                 continue
             for module in imports:

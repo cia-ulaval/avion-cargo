@@ -115,7 +115,12 @@ def test_complete_fc_mission_limits_vision_to_landing_and_never_commands_payload
         assert mission.current_state_name == "vtol_takeoff"
         await mission.step(snapshot(9))
         assert mission.current_state_name == "return_home"
-        await mission.step(snapshot(10))
+        await mission.step(snapshot(10, armed=False))
+        assert mission.current_state_name == "return_home"
+        await mission.step(snapshot(11, armed=False, landed=LandedState.ON_GROUND))
+        assert mission.current_state_name == "idle"
+        await mission.step(snapshot(12, landed=LandedState.ON_GROUND))
+        assert mission.current_state_name == "plane_takeoff"
         await mission.close()
         landing.stop.assert_awaited_once()
         drone.connect.assert_not_called()
@@ -253,6 +258,57 @@ def test_landing_failure_closes_vision_and_reports_failure(snapshot):
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+async def test_vision_start_failure_is_terminal_and_releases_partial_resources(snapshot):
+    mission, landing, drone = build_mission()
+    landing.start.side_effect = RuntimeError("startup failed")
+    await mission.step(snapshot(0, DroneMode.QLAND))
+    failure = await mission.step(snapshot(0.1, DroneMode.QLAND))
+    assert failure.status is MissionProgressStatus.FAILED
+    assert failure.description == "startup failed"
+    assert mission.current_state_name == "mission_failed"
+    await mission.step(snapshot(1, DroneMode.QLAND))
+    await mission.close()
+    landing.start.assert_awaited_once()
+    landing.stop.assert_awaited_once()
+    landing.step.assert_not_awaited()
+    drone.request_mode.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_recent_touchdown_before_descent_entry_does_not_end_the_landing(snapshot):
+    mission, landing, _ = build_mission()
+    await enter_landing(mission, snapshot)
+    previous = snapshot(0.2, DroneMode.QLAND, landed=LandedState.ON_GROUND)
+    previous.drone_status.landed_state_timestamp_s = 100.05
+    await mission.step(previous)
+    assert mission.current_state_name == "vtol_land"
+    landing.step.assert_awaited_once()
+    landing.stop.assert_not_awaited()
+    await mission.step(snapshot(0.3, DroneMode.QLAND, landed=LandedState.ON_GROUND))
+    assert mission.current_state_name == "payload_transfer"
+    landing.stop.assert_awaited_once()
+    await mission.close()
+
+
+@pytest.mark.asyncio
+async def test_auto_landing_cannot_use_a_stale_cursor_refreshed_by_a_reached_item(snapshot):
+    mission, landing, drone = build_mission(MissionConfiguration(precision_landing_item_seq=7))
+    for now in (0, 0.1):
+        obs = snapshot(now, mission_seq=7, vtol=VtolState.MULTICOPTER)
+        stale = replace(
+            obs.mission_execution_status,
+            last_updated_monotonic_s=90,
+            last_reached_item_seq=6,
+            last_reached_monotonic_s=obs.captured_monotonic_s,
+        )
+        await mission.step(replace(obs, mission_execution_status=stale))
+    assert mission.current_state_name == "idle"
+    landing.start.assert_not_awaited()
+    drone.request_mode.assert_not_called()
+    await mission.close()
+
+
 def test_auto_landing_requires_explicit_item_and_multicopter_state(snapshot):
     async def scenario():
         mission, landing, drone = build_mission(MissionConfiguration(precision_landing_item_seq=7))
@@ -294,6 +350,39 @@ def test_shutdown_closes_active_landing(snapshot):
         landing.stop.assert_awaited_once()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dlz", [None, DlzDeliveryConfiguration(27.9780703, -82.0250184, 45)])
+async def test_both_profiles_serialize_effects_and_close_once(snapshot, tmp_path, dlz):
+    config = MissionConfiguration(dlz_delivery=dlz)
+    mission, landing, drone = build_mission(config, SQLiteInterventionRepository(tmp_path / "db") if dlz else None)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def publish(status, *, allowed):
+        assert allowed()
+        started.set()
+        await release.wait()
+
+    landing.step.side_effect = publish
+    await mission.step(snapshot(0, DroneMode.QLAND))
+    publishing = asyncio.create_task(mission.step(snapshot(0.1, DroneMode.QLAND)))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await mission.step(snapshot(0.2, DroneMode.QLAND))
+        with pytest.raises(RuntimeError, match="during a step"):
+            await mission.close()
+    finally:
+        release.set()
+        await publishing
+        await mission.close()
+    await mission.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await mission.step(snapshot(1, DroneMode.QLAND))
+    landing.stop.assert_awaited_once()
+    drone.request_mode.assert_not_called()
 
 
 def test_intermediate_mode_change_between_ticks_restarts_qloiter_dwell(snapshot):
