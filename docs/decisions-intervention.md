@@ -1,8 +1,8 @@
 # Comment le Pi décide et exécute une action
 
 L’[architecture de mission](architecture-mission.md) retient l’option B.
-Les interfaces ci-dessous sont proposées pour T5. Le logiciel de vol actuel
-appelle encore les services depuis les états.
+Le profil `mission.dlz_delivery` utilise ce cycle. La migration des autres
+profils reste indépendante.
 
 ## Qui fait quoi
 
@@ -15,81 +15,53 @@ appelle encore les services depuis les états.
 | Service de vision | Gérer la caméra, le suivi et la diffusion vidéo pendant une même session. Publier les nouvelles mesures valides au rythme des détections lorsque le guidage est autorisé. |
 | Exécuteur et adaptateurs | Revérifier les préconditions au moment de l’envoi, appeler le service concerné et signaler le résultat. L’adaptateur ArduPilot connaît les modes, les waypoints et les messages MAVLink. |
 
-## Contrat proposé
+## Contrat de décision
 
-Pour une même observation et une même mémoire, l’état produit la même décision.
-L’observation inclut l’heure de capture, les autorisations, les mesures utiles
-et le suivi des demandes. Les états peuvent ainsi être testés avec une horloge
-simulée, sans caméra, FC ou liaison D3K.
-
-Cet extrait couvre la demande de stationnaire de précision puis d’atterrissage.
-
-```python
-from dataclasses import dataclass
-from enum import Enum, auto
-from typing import Protocol
-from uuid import UUID
-
-from vtol.application.mission.decisions import MissionProgress
-
-
-class Phase(Enum):
-    STANDBY = auto()
-    PRECISION_LANDING = auto()
-    PAYLOAD_TRANSFER = auto()
-    MISSION_RESUMPTION = auto()
-
-
-@dataclass(frozen=True, slots=True)
-class RequestPrecisionHover:
-    pass
-
-
-@dataclass(frozen=True, slots=True)
-class RequestLanding:
-    pass
-
-
-Action = RequestPrecisionHover | RequestLanding
-
-
-@dataclass(frozen=True, slots=True)
-class Transition:
-    target: Phase
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Decision:
-    progress: MissionProgress
-    vision_required: bool
-    effect: Action | Transition | None = None
-
-
-class DispatchStatus(Enum):
-    NOT_SENT = auto()
-    SENT = auto()
-    UNKNOWN = auto()
-
-
-class ActionExecutor(Protocol):
-    async def submit(
-        self, intervention_id: UUID, action_id: UUID, action: Action
-    ) -> DispatchStatus: ...
+```mermaid
+flowchart LR
+    FC[Contrôleur de vol] -->|Télémétrie et plan| A[Adaptateur ArduPlane]
+    A -->|Observation| O[InterventionCycle]
+    V[VisionSession] -->|Mesure horodatée| O
+    O -->|Observation et retour d’action| M[Machine à états]
+    M -->|Décision| O
+    O -->|Ouverture et autorisation de publier| V
+    V -->|Mesures fraîches| FC
+    O -->|Action| E[ActionExecutor]
+    E -->|Vol| A
+    A -->|Commande contrôlée| FC
+    E -->|Transfert| P[TransferService]
+    P -->|Commande identifiée| D[Charge D3K]
+    O --> I[InterventionManager]
+    I -->|Port de persistance| J[(SQLite)]
 ```
+
+Les [contrats](../src/vtol/application/intervention/contracts.py) distinguent
+les faits observés, la demande envoyée et le changement de phase. Les
+[règles](../src/vtol/application/intervention/policy.py) prennent l’heure
+de l’observation comme référence. Elles se testent sans caméra, FC ou liaison
+D3K. Le champ `Decision.effect` contient au plus une action ou une transition.
+
+| Effet | Responsabilité |
+| --- | --- |
+| `None` | Attendre une nouvelle observation. |
+| `Action.REQUEST_PRECISION_HOVER` | Demander le centrage ou retrouver la cible. |
+| `Action.REQUEST_LANDING` | Demander la descente après stabilisation. |
+| `Action.START_TRANSFER` | Réserver durablement la commande puis demander le dépôt ou la récupération. |
+| `Action.RESUME_MISSION` | Lancer la reprise supervisée jusqu’au retour à la navigation du FC. |
+| `Transition(phase)` | Changer d’état sans envoyer de nouvelle commande. |
 
 `vision_required` indique si la session de vision doit rester active après
 la décision. L’orchestrateur ouvre ou ferme la session uniquement lorsque
 ce besoin change. Plusieurs décisions consécutives avec `True` gardent la
 même caméra ouverte, y compris pendant son initialisation.
 
-`effect` décrit la décision ponctuelle. Avec `None`, l’état attend. Avec
-`RequestPrecisionHover()` ou `RequestLanding()`, il reste actif et demande
-une action. Avec `Transition(...)`, il change d’état. Les demandes de
-transfert et de reprise de mission étendront le type `Action`.
-
-Le retour de `submit()` décrit l’envoi. L’acceptation ou le refus éventuel
-du FC et le mouvement observé arrivent séparément. L’orchestrateur continue
-de traiter les observations pendant l’exécution d’une demande.
+L’[exécuteur](../src/vtol/application/mission/executor.py) attribue un identifiant
+local aux actions de vol. L’identifiant de transfert est aussi transmis à la
+charge. Une demande bloquée avant émission peut être réévaluée au prochain
+cycle. Une commande envoyée reste en attente de confirmation par télémétrie.
+Une réponse négative adressée au Pi pendant cette attente interrompt le cycle.
+Le FC ne renvoie pas l’identifiant local du Pi. L’association des refus repose
+sur le destinataire, la famille de commandes et l’horodatage.
 
 Le [moteur partagé](../src/shared/application/state_machine.py) appelle
 `exec()`, puis `next()`, avant de rendre la main à
@@ -102,7 +74,7 @@ comme résultat public de `step()`. Les méthodes `start()` et `stop()` des
 
 ## Préparer la vision par proximité
 
-Le détecteur d’approche proposé utilise les coordonnées approximatives de la
+Le détecteur d’approche utilise les coordonnées approximatives de la
 DLZ connues avant le vol et les positions récentes de l’avion. Quand il signale
 la proximité de la zone, l’état `STANDBY` peut produire `vision_required=True`
 et `effect=None`. Le Pi peut ainsi chercher la cible avant que l’intervention
@@ -118,9 +90,9 @@ La distance seule ne crée aucune intervention et n’autorise aucune commande.
   ne peut pas la rouvrir pendant le transfert ou le redécollage.
 
 La [configuration de simulation](../simulation/config/main_vtol_config.json)
-fournit déjà les coordonnées dans `mission.dlz_delivery`. Lors de la migration,
-séparer la position de la zone du numéro de waypoint et conserver des rayons
-propres à la caméra. Le paramètre `precision_loiter_radius_m` concerne le
+fournit les coordonnées dans `mission.dlz_delivery`. La caméra s’ouvre à
+`vision_entry_m` (30 m) et se ferme au-delà de `vision_exit_m` (40 m) lors
+d’un survol. Le paramètre `precision_loiter_radius_m` concerne le
 passage en stationnaire de précision.
 
 ### Relecture de quatre trajectoires Gazebo
@@ -152,11 +124,11 @@ la première image exploitable et rejouer les essais avec des erreurs de positio
 Le stationnaire prévu sur la DLZ est réservé à une intervention. Dans les
 [profils Advanced](../simulation/README.md#mission-advanced-avec-arrêt-sur-la-dlz),
 le FC rejoint un `Loiter Unlimited` en `AUTO`. C’est ensuite le
-[Pi qui demande le stationnaire de précision](../src/vtol/application/mission/states/vtol_land.py).
+[Pi qui demande le stationnaire de précision](../src/vtol/infrastructure/flight/ardupilot.py).
 Attendre `QLOITER` pour reconnaître l’intervention créerait une dépendance
-circulaire. Le Pi utilise aussi ce mode [au sol avant le redécollage](../src/vtol/application/mission/states/payload_transfer.py).
+circulaire. Le Pi utilise aussi ce mode [au sol avant le redécollage](../src/vtol/infrastructure/flight/departure.py).
 
-**Proposition pour T1.** L’adaptateur identifie dans le plan actif le
+**Hypothèse à valider en T1.** L’adaptateur identifie dans le plan actif le
 stationnaire associé à la DLZ. Il indique au Pi si le FC exécute cette étape
 en vol au-dessus de la zone, à partir d’observations récentes et cohérentes.
 Si le plan change, l’association doit être vérifiée de nouveau. Si elle est
@@ -171,9 +143,14 @@ détection par le plan sans changer les états.
 chacun un seul `Loiter Unlimited` aux coordonnées configurées de la DLZ.
 Après insertion d’un waypoint en mémoire, la recherche par type et par
 position retrouve l’item 16 au lieu du 15. Les variantes sans correspondance
-ou avec deux correspondances restent indéterminées. Le logiciel actuel
-utilise encore `precision_landing_item_seq`. La lecture du plan actif et la
-tolérance de position sur le terrain restent à valider.
+ou avec deux correspondances restent indéterminées. Le profil DLZ lit le plan actif,
+avec une tolérance de 5 m en simulation et un redécollage VTOL immédiatement
+après le stationnaire. Il ignore `precision_landing_item_seq`. Le lecteur
+revérifie le contenu toutes les 15 s et le périme après 35 s. Quand le FC
+ne fournit pas d’identifiant de mission, une modification de même longueur
+peut donc échapper au Pi entre deux lectures. Les coordonnées de l’item
+Home généré par ArduPlane sont exclues de l’empreinte car elles peuvent
+changer au désarmement.
 
 ## Une session de vision par approche
 
@@ -192,11 +169,12 @@ tolérance de position sur le terrain restent à valider.
    envois, arrête le suivi et la diffusion, puis libère la caméra. Une image
    encore en traitement ne doit pas déclencher d’envoi après cet arrêt.
 
-Aujourd’hui, [MissionPrecisionLanding](../src/vtol/application/autolanding/mission_landing.py)
-lance déjà le suivi et la vidéo ensemble. La publication dépend encore des
-appels à `step()` de l’état d’atterrissage. La migration doit permettre au
-service de publier entre deux décisions du Pi, tout en conservant un seul
-lecteur de télémétrie et une seule publication par mesure.
+[MissionPrecisionLanding](../src/vtol/application/autolanding/mission_landing.py)
+lance le suivi et la vidéo ensemble. [VisionSession](../src/vtol/application/mission/vision.py)
+pilote la publication à la cadence configurée de la caméra. Chaque mesure
+conserve son heure de capture. L’autorisation expire après 0,4 s sans nouvelle
+observation du superviseur. Le banc avec position synthétique utilise son
+horloge de simulation pour piloter les appels.
 
 ## Exemple à rejouer en test
 
@@ -205,11 +183,11 @@ lecteur de télémétrie et une seule publication par mesure.
 | Proximité détectée en veille, caméra encore fermée | `True` | `None` | 0 |
 | Caméra ouverte, cible recherchée avant le stationnaire | `True` | `None` | 0 |
 | Stationnaire de mission sur la DLZ reconnu, intervention autorisée | `True` | `Transition(Phase.PRECISION_LANDING)` | 0 |
-| Avion en position, stationnaire de précision à demander | `True` | `RequestPrecisionHover()` | 0 |
+| Avion en position, stationnaire de précision à demander | `True` | `Action.REQUEST_PRECISION_HOVER` | 0 |
 | Demande de stationnaire en cours | `True` | `None` | 0 |
 | Cible détectée, acquisition par le FC inconnue | `True` | `None` | 0 |
 | Acquisition confirmée, stabilisation encore trop courte | `True` | `None` | 0 |
-| Stationnaire confirmé, critères de stabilisation satisfaits | `True` | `RequestLanding()` | 1 |
+| Stationnaire confirmé, critères de stabilisation satisfaits | `True` | `Action.REQUEST_LANDING` | 1 |
 | Même observation, demande en cours | `True` | `None` | 1 |
 | Demande acceptée, descente encore non observée | `True` | `None` | 1 |
 | Descente observée | `True` | `None` | 1 |
@@ -218,7 +196,7 @@ lecteur de télémétrie et une seule publication par mesure.
 L’entrée dans `PayloadTransfer` ouvre la vérification des conditions du
 transfert. Elle ne commande aucune action sur la charge.
 
-## Cas à couvrir avant la migration
+## Cas de non-régression
 
 - **Survol de la DLZ.** Rejouer un passage sans autorisation d’intervention,
   des positions périmées et un redécollage depuis la zone. Vérifier l’absence

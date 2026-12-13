@@ -121,7 +121,15 @@ Le profil Advanced plafonne la commande de gaz au décollage à 70 % pour limite
 l'accélération avant l'entrée dans l'arc.
 [Navigation entre waypoints dans ArduPlane](https://ardupilot.org/plane/docs/common-mavlink-mission-command-messages-mav_cmd.html#mav-cmd-nav-waypoint).
 
-L'item 15 est un stationnaire de mission. `Q_GUIDED_MODE=1` permet à ArduPilot
+Dans ce plan, l'item 15 est un stationnaire de mission. Le Pi lit le plan sur
+sa connexion MAVLink et recherche un seul `Loiter Unlimited` à moins de 5 m de
+la DLZ suivi d'un redécollage VTOL. Une renumérotation est donc possible.
+Si la correspondance est absente ou ambiguë, le Pi suspend l'intervention.
+À l'approche, les seuils `vision_entry_m` et `vision_exit_m` valent 30 et 40 m.
+La proximité déclenche la caméra, la recherche du motif et la diffusion vidéo.
+L'envoi des mesures au FC attend l'autorisation de guidage.
+
+`Q_GUIDED_MODE=1` permet à ArduPilot
 de freiner et de rejoindre ce point en VTOL. Le compagnon transmet les mesures
 FArUco, active l'auxiliaire PrecLoiter et passe en `QLOITER` à l'approche du
 stationnaire. Il maintient les gaz au neutre pendant le centrage. Dans MAVProxy
@@ -132,14 +140,16 @@ centre de la DLZ avant de passer en `QLOITER`. Cela garde le motif plus près
 du centre de l'image lorsque le contrôleur prend le relais.
 
 Une fois la cible acquise par ArduPilot et centrée à moins de 0,65 m pendant
-deux secondes, le compagnon demande `QLAND`. Le profil Advanced fixe les
+deux secondes, le compagnon attend une vitesse sol inférieure à 0,20 m/s
+pour demander `QLAND`. Le profil Advanced fixe les
 vitesses de descente à 0,65 m/s en hauteur et 0,25 m/s en finale, sous 4 m.
 Au-dessus de 3 m, le compagnon revient en `QLOITER` si ArduPilot perd le
 verrouillage ou si la vision reste muette pendant 1,5 s. Un `QLAND` sélectionné
 directement permet aussi d'observer la correction et termine la manœuvre au posé.
 [Missions AUTO QuadPlane](https://ardupilot.org/plane/docs/quadplane-auto-mode.html).
 
-Après le posé, l'arrêt et le désarmement sur la DLZ, `avion-vtol` demande le dépôt
+Le posé confirmé ferme la caméra et coupe le flux vidéo, même si l'avion est
+encore armé. Après l'arrêt et le désarmement sur la DLZ, `avion-vtol` demande le dépôt
 à `payload-1` par D3K. `avion-payload` accepte la demande, puis envoie le résultat
 simulé `ParkingCompleted` après 10 s. La maquette de la charge est garée à côté de
 la DLZ pour dégager le motif.
@@ -154,6 +164,24 @@ confirmation, gardez `avion-payload` arrêté pendant le vol. Le
 [profil du payload](config/main_payload_config.json) définit son délai de réponse.
 Les journaux `avion-vtol.log` et `avion-payload.log` se trouvent dans le répertoire
 `logs/simulation` horodaté affiché par le lanceur.
+
+#### Rejouer un dépôt ou une récupération
+
+Le [profil de simulation](config/main_vtol_config.json) utilise
+`mission.dlz_delivery.simulated_operation`. La valeur `deposit` demande un dépôt.
+La valeur `recovery` demande une récupération, avec une réponse simulée après
+`simulated_dock_confirmation_s` côté charge. La valeur `unknown`, utilisée par
+défaut si le champ est absent, bloque le transfert et le départ automatiques.
+Ce sélecteur simule la décision en attendant le capteur d'arrimage.
+
+Les applications utilisent `data/interventions.sqlite3` sur le Pi et
+`data/simulated-transfers.sqlite3` pour la charge simulée. Pour isoler un
+scénario, choisir des chemins dédiés avec `VTOL_INTERVENTION_DB` et
+`PAYLOAD_SIMULATION_DB`. Conserver les mêmes fichiers lors d'un redémarrage
+ou entre les deux sorties d'un même scénario. Le Pi attend une preuve de
+nouvelle sortie avant d'autoriser une autre intervention.
+Le [banc de comparaison](#comparer-les-circuits-advanced-chronométrés)
+utilise un journal temporaire et une charge de test pour chaque essai de dépôt.
 
 Le lanceur `avion-vtol` charge ROS 2 Jazzy et utilise le Python de `.venv`.
 Pour lancer le compagnon seul depuis le conteneur déjà démarré, le script
@@ -523,7 +551,7 @@ en conservant vos fichiers Compose. Une recréation seule conserve le lanceur de
 l'image existante ; une modification du dépôt n'actualise pas cette copie.
 
 Le terminal doit afficher `QuadPlane precision landing script ready`, puis MAVProxy
-doit recevoir `PLND: Loaded`. Le fichier [tricopter-vtol.parm](config/tricopter-vtol.parm)
+doit recevoir `PLND: Loaded`. Le profil [gazebo_vtol.parm](config/gazebo_vtol.parm)
 active `SCR_ENABLE=1`, `PLND_ENABLED=1`, `PLND_TYPE=1` et affecte `RC7_OPTION=39`.
 En `QLOITER`, activez RC7 avec `rc 7 1900` et vérifiez `PLND: PrecLoiter enabled`.
 En `QLAND`, l'applet applique automatiquement les corrections lorsque la cible est acquise.
