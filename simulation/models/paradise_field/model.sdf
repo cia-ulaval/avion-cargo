@@ -12,6 +12,30 @@
                 </geometry>
                 <cast_shadows>false</cast_shadows>
             </visual>
+            <visual name="buildings">
+                <geometry>
+                    <mesh>
+                        <uri>meshes/buildings.obj</uri>
+                    </mesh>
+                </geometry>
+                <cast_shadows>true</cast_shadows>
+            </visual>
+            <visual name="canopy">
+                <geometry>
+                    <mesh>
+                        <uri>meshes/canopy.glb</uri>
+                    </mesh>
+                </geometry>
+                <cast_shadows>true</cast_shadows>
+            </visual>
+            <visual name="surroundings">
+                <geometry>
+                    <mesh>
+                        <uri>meshes/surroundings.obj</uri>
+                    </mesh>
+                </geometry>
+                <cast_shadows>false</cast_shadows>
+            </visual>
             <collision name="terrain_collision">
                 <geometry>
                     <mesh>

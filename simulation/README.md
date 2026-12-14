@@ -54,10 +54,24 @@ Le lanceur SITL lit ces coordonnées et le cap dans le monde SDF. Il utilise
 **39,56 m NAVD88** comme altitude sol de référence.
 
 L'orthophoto USDA NAIP (20 juillet 2025, 30 cm source) et le relief USGS 3DEP
-(LiDAR de sol à 1 m source) couvrent 1,4 × 1,4 km. Le relief visible et les
-collisions suivent les mêmes altitudes. Une surface de contact continue remplace
-les triangles sous la piste pour stabiliser le roulement. Les données et la
-génération du maillage sont décrites dans [les sources du terrain](models/paradise_field/SOURCES.md).
+(LiDAR de sol à 1 m source) couvrent 1,4 × 1,4 km au premier plan. Le paysage
+alentour s'étend sur 4,6 × 4,6 km. Les bâtiments et les arbres projettent des
+ombres sous le soleil oblique. La canopée comporte des arbres individuels
+avec des troncs et un feuillage texturé. Les positions et les hauteurs des
+arbres sont estimées avec le LiDAR et l'orthophoto.
+Une surface de contact continue remplace les triangles sous la piste pour
+stabiliser le roulement. Les volumes des bâtiments et des arbres sont visuels.
+[Sources et génération du terrain](models/paradise_field/SOURCES.md).
+
+Avec le monde Paradise Field ouvert, placez la caméra Gazebo en vue aérienne
+oblique depuis le sud-ouest. Faites ensuite pivoter la vue autour de la piste
+pour observer la parallaxe des toits et de la canopée.
+
+```bash
+docker compose exec dev gz service -s /gui/move_to/pose \
+  --reqtype gz.msgs.GUICamera --reptype gz.msgs.Boolean --timeout 3000 \
+  --req 'pose: {position: {x: -330, y: -250, z: 265}, orientation: {x: -0.09065267, y: 0.23448282, z: 0.34901584, w: 0.90276677}}'
+```
 
 Les traits orange et rouge matérialisent le départ d'entraînement et le repère de
 premier virage à **400 pi (121,92 m)**. Au nord de la piste se trouvent la charge

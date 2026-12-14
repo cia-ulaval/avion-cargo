@@ -58,8 +58,10 @@
         </plugin>
 
         <scene>
-            <ambient>1.0 1.0 1.0</ambient>
-            <background>0.8 0.8 0.8</background>
+            <ambient>0.46 0.50 0.55 1</ambient>
+            <background>0.64 0.74 0.83 1</background>
+            <grid>false</grid>
+            <shadows>true</shadows>
             <sky></sky>
         </scene>
 
@@ -74,15 +76,16 @@
         <light type="directional" name="sun">
             <cast_shadows>true</cast_shadows>
             <pose>0 0 10 0 0 0</pose>
-            <diffuse>0.8 0.8 0.8 1</diffuse>
-            <specular>0.8 0.8 0.8 1</specular>
+            <diffuse>0.98 0.93 0.85 1</diffuse>
+            <specular>0.18 0.17 0.15 1</specular>
             <attenuation>
                 <range>1000</range>
                 <constant>0.9</constant>
                 <linear>0.01</linear>
                 <quadratic>0.001</quadratic>
             </attenuation>
-            <direction>0.32 0.47 -0.82</direction>
+            <!-- Oblique light from the west-northwest brings out the canopy and roofs. -->
+            <direction>0.75 -0.35 -0.56</direction>
         </light>
 
         <include>
