@@ -289,7 +289,7 @@ source /opt/ros/jazzy/setup.bash
 set -u
 cd /workspace/avion-cargo
 
-CONFIG="${AVION_AUTOLANDER_CONFIG:-simulation/config/autolanding_config.json}"
+CONFIG="${AVION_AUTOLANDER_CONFIG:-simulation/config/autolanding_iris_config.json}"
 
 exec poetry run precision_landing "$CONFIG" --gz-simulation
 SCRIPT
