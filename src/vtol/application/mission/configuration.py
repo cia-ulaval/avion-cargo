@@ -1,6 +1,34 @@
 from dataclasses import dataclass
 from math import isfinite
 
+from vtol.domain.drone import HoldPosition
+
+
+@dataclass(frozen=True, slots=True)
+class DlzDeliveryConfiguration:
+    """Opt-in delivery exercise with a simulated payload confirmation."""
+
+    latitude_deg: float
+    longitude_deg: float
+    ground_timeout_s: float
+    simulated_confirmation_s: float | None = 10.0
+    payload_id: str | None = None
+    precision_loiter_radius_m: float = 3.0
+
+    def __post_init__(self) -> None:
+        HoldPosition(self.latitude_deg, self.longitude_deg, 0.0)
+        timeout = self.ground_timeout_s
+        if isinstance(timeout, bool) or not isfinite(timeout) or timeout <= 0:
+            raise ValueError("ground_timeout_s must be finite and positive")
+        delay = self.simulated_confirmation_s
+        if delay is not None and (isinstance(delay, bool) or not isfinite(delay) or delay <= 0):
+            raise ValueError("simulated_confirmation_s must be positive or null")
+        if self.payload_id is not None and (not isinstance(self.payload_id, str) or not self.payload_id.strip()):
+            raise ValueError("DLZ payload_id must be a non-empty string or null")
+        radius = self.precision_loiter_radius_m
+        if isinstance(radius, bool) or not isinstance(radius, (int, float)) or not isfinite(radius) or radius <= 0:
+            raise ValueError("precision_loiter_radius_m must be finite and positive")
+
 
 @dataclass(frozen=True, slots=True)
 class MissionConfiguration:
@@ -8,6 +36,7 @@ class MissionConfiguration:
     mode_change_timeout_s: float = 5.0
     landed_status_timeout_s: float = 2.0
     precision_landing_item_seq: int | None = None
+    dlz_delivery: DlzDeliveryConfiguration | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -21,3 +50,5 @@ class MissionConfiguration:
         seq = self.precision_landing_item_seq
         if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= 65535):
             raise ValueError("precision_landing_item_seq must be an integer in 0..65535 or null")
+        if self.dlz_delivery is not None and (seq is None or not 1 <= seq < 65535):
+            raise ValueError("DLZ delivery needs a precision landing item followed by a VTOL takeoff item")

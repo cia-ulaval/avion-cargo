@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from vtol.application.mission.configuration import MissionConfiguration
+from vtol.application.mission.configuration import DlzDeliveryConfiguration, MissionConfiguration
 from vtol.infrastructure.d3kble.configuration import VtolRuntimeConfiguration
 from vtol.infrastructure.persistence.autolander_configuration_reader import AutolanderConfigurationReader
 from vtol.infrastructure.persistence.configuration_models import AutolanderConfiguration
@@ -30,6 +30,8 @@ class VtolApplicationConfiguration:
         if not isinstance(mission, dict):
             raise ValueError("'mission' configuration must be a JSON object")
         try:
+            if mission.get("dlz_delivery") is not None:
+                mission = {**mission, "dlz_delivery": DlzDeliveryConfiguration(**mission["dlz_delivery"])}
             mission_configuration = MissionConfiguration(**mission)
         except TypeError as error:
             raise ValueError(f"Invalid mission configuration: {error}") from error

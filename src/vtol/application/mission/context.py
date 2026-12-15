@@ -52,14 +52,20 @@ class MissionContext:
             return True
         # AUTO VTOL missions need an explicit landing item; AUTO alone also
         # describes outbound flight, takeoff and return flight.
-        mission = self.mission_execution_status
-        updated = mission.last_updated_monotonic_s
+        current_item = self.current_mission_item
         return (
             status.mode is DroneMode.AUTO
-            and configuration.precision_landing_item_seq is not None
-            and mission.current_item_seq == configuration.precision_landing_item_seq
-            and updated is not None
-            and 0 <= self.captured_monotonic_s - updated < status.heartbeat_timeout_s
+            and current_item is not None
+            and current_item == configuration.precision_landing_item_seq
             and status.vtol_state is VtolState.MULTICOPTER
             and self.fresh_landed_state(configuration.landed_status_timeout_s) is not LandedState.UNKNOWN
         )
+
+    @property
+    def current_mission_item(self) -> int | None:
+        updated = self.mission_execution_status.last_updated_monotonic_s
+        status = self.drone_status
+        if status is not None and status.connected and updated is not None:
+            if 0 <= self.captured_monotonic_s - updated < status.heartbeat_timeout_s:
+                return self.mission_execution_status.current_item_seq
+        return None

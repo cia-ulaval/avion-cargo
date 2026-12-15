@@ -10,6 +10,7 @@ from vtol.application.autolanding.tracking_service import TrackingService
 from vtol.domain.buffer import DroneStatusBufferPort, FrameBufferPort, PoseBufferPort
 from vtol.domain.content_streamer import ContentStreamer
 from vtol.domain.drone import Drone, DroneStatus
+from vtol.domain.models import Pose3D
 from vtol.domain.tracking import TrackingStatus
 
 
@@ -177,7 +178,7 @@ class DroneAutolandingService:
             self._stop_event.wait(max(0, waiting_period - (time.monotonic() - start_time)))
         self._raise_worker_failure()
 
-    def publish_target_position(self, drone_status: DroneStatus) -> None:
+    def publish_target_position(self, drone_status: DroneStatus) -> Pose3D | None:
         """Publish one fresh capture using telemetry supplied by the connection owner."""
         self._raise_worker_failure()
         self.drone_status_buffer.set_value(drone_status)
@@ -200,6 +201,8 @@ class DroneAutolandingService:
                 captured_at_s=tracking.captured_at_s,
             )
             self._last_published_capture = tracking.captured_at_s
+            return tracking.uav_pose
+        return None
 
     def track_target(self):
         if self._closed or self._threads:
