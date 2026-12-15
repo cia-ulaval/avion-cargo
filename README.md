@@ -44,6 +44,50 @@ Les commandes d’installation, d’exécution, de gestion des dépendances, de 
 Le [guide de simulation QuadPlane](simulation/README.md#tricopter-quadplane-avec-docker) décrit le lancement Docker
 et l'installation automatique du script nécessaire au centrage sur le marqueur en `QLOITER` et `QLAND`.
 
+## Mission du Raspberry Pi
+
+`poetry run run_vtol --config config/vtol.example.json` exécute la mission du Pi.
+Ajoutez `--gz-simulation` pour utiliser la caméra Gazebo ; le lanceur Docker `avion-vtol` le fait automatiquement.
+Le FC reste responsable du décollage avion, des waypoints, du redécollage VTOL et du retour avion.
+La machine à états du Pi suit ces phases et possède les actions nécessaires à l'atterrissage de précision.
+
+| État du Pi | Comportement et transition |
+| --- | --- |
+| `idle` | Observe le FC pendant le trajet. Un décollage initial observé mène à `plane_takeoff`. En vol, 5 secondes continues en `QLOITER` mènent à `landing_activation` ; une entrée directe en `QLAND` mène à `vtol_land`. |
+| `plane_takeoff` | Observe le décollage exécuté par le FC, puis retourne à `idle` pour le trajet vers le marqueur. |
+| `landing_activation` | Demande `QLAND` une seule fois, uniquement si le FC est encore en `QLOITER`, puis attend sa confirmation par télémétrie. |
+| `vtol_land` | Ouvre la caméra, démarre la détection et WebRTC, et publie les mesures `LANDING_TARGET`. Une confirmation récente `ON_GROUND` mène à `payload_transfer`. |
+| `payload_transfer` | Étape réservée : aucune commande de dépôt, de désarrimage ou de redécollage. Attend le redécollage observé du FC. |
+| `vtol_takeoff` | Observe le redécollage du FC et attend la transition vers le vol avion. |
+| `return_home` | Observe le retour avion exécuté par le FC. Aucun atterrissage final n'est ajouté au plan. |
+| `mission_failed` | Conserve les communications et rapporte une erreur de démarrage, d'exécution ou de confirmation de mode. Un redémarrage de l'application est nécessaire pour réessayer. |
+
+Une sortie de `QLOITER`, un désarmement ou une perte de connexion remet le délai d'attente à zéro.
+Une sortie de la phase d'atterrissage arrête et ferme la vision avant l'exécution de l'état suivant.
+Les communications MAVLink et les réceptions D3K restent disponibles dans tous les états.
+Le polling MAVLink appartient à un seul runtime : le service de vision reçoit ses observations
+et ne reconnecte ni ne ferme le FC. Ce partage permet de réutiliser l'algorithme de précision existant
+sans lancer une seconde boucle de lecture MAVLink. La commande autonome `precision_landing` reste disponible.
+
+La section optionnelle `mission` du fichier combiné règle les délais :
+
+```json
+"mission": {
+  "landing_mode_hold_s": 5.0,
+  "mode_change_timeout_s": 5.0,
+  "landed_status_timeout_s": 2.0,
+  "precision_landing_item_seq": null
+}
+```
+
+Pour un atterrissage VTOL exécuté directement en mission `AUTO`, renseignez
+`precision_landing_item_seq` avec le numéro réel de l'item d'atterrissage sur le FC.
+Le Pi active alors la précision lorsque cet item est courant et que le FC confirme sa configuration multicoptère,
+sans demander de changement de mode. `AUTO` seul ne permet pas d'identifier la phase de la mission.
+Ce chemin correspond aux [missions VTOL AUTO d'ArduPilot](https://ardupilot.org/plane/docs/quadplane-auto-mode.html).
+La valeur `null` conserve l'activation par `QLOITER`/`QLAND` uniquement.
+La configuration du FC et de sa mission doit prévoir le redécollage ; le dépôt physique reste à implémenter.
+
 ## Type de marqueur
 
 Le champ `vision.targeted_marker.type` accepte `aruco` (valeur par défaut pour les anciens fichiers de configuration) ou `faruco`.

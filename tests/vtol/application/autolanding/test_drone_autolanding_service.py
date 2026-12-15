@@ -399,3 +399,18 @@ def test_tracking_starts_only_measurement_and_telemetry_workers(sample_drone_sta
     assert [call.args[0] for call in service._start_worker.call_args_list] == ["tracking", "telemetry"]
     service.stop()
     service.drone.close.assert_called_once_with()
+
+
+def test_mission_publication_uses_supplied_status_without_polling_or_closing_shared_drone(sample_drone_status):
+    status = sample_drone_status()
+    drone = Mock()
+    service = build_service(drone)
+    service.owns_drone = False
+    service.pose_buffer.get_tracking_result.return_value = detection(Pose3D(0, 0, 2))
+    service.publish_target_position(status)
+    drone.send_landing_target.assert_called_once()
+    drone.get_status.assert_not_called()
+    service.stop()
+    service.publish_target_position(status)
+    drone.send_landing_target.assert_called_once()
+    drone.close.assert_not_called()

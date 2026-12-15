@@ -4,10 +4,12 @@ from typing import Optional
 
 from vtol.application.autolanding.camera_calibration_service import CameraCalibrationService
 from vtol.application.autolanding.drone_autolanding_service import DroneAutolandingService
+from vtol.application.autolanding.mission_landing import MissionPrecisionLanding
 from vtol.application.autolanding.tracking_service import TrackingService
 from vtol.application.flight_controller_runtime import FlightControllerObservationRuntime
 from vtol.application.mission.observation_store import MissionObservationStore
 from vtol.application.mission.orchestrator import MissionOrchestrator
+from vtol.application.mission.services import MissionServices
 from vtol.application.payload_coordination.runtime import VtolPayloadCommunicationRuntime
 from vtol.application.runtime import VtolApplicationRuntime
 from vtol.domain.camera import Camera
@@ -141,7 +143,12 @@ def build_tracking_service(
     )
 
 
-def build_landing_service(config: AutolanderConfiguration, use_simulated_cam: bool = False) -> DroneAutolandingService:
+def build_landing_service(
+    config: AutolanderConfiguration,
+    use_simulated_cam: bool = False,
+    *,
+    drone: Drone | None = None,
+) -> DroneAutolandingService:
     """Assemble landing components; connection and startup remain explicit."""
     from vtol.infrastructure.communication.webrtc_content_streamer import WebRTCConfig, WebRTCContentStreamer
 
@@ -151,7 +158,7 @@ def build_landing_service(config: AutolanderConfiguration, use_simulated_cam: bo
         .load_calibration_data()
     )
     camera = build_camera(config.camera_config, calibration, use_simulated_cam)
-    drone = build_drone(config.drone_connection_config)
+    owns_drone = drone is None
     tracker = build_tracking_service(
         camera=camera,
         target=config.targeted_marker,
@@ -172,13 +179,14 @@ def build_landing_service(config: AutolanderConfiguration, use_simulated_cam: bo
         ),
     )
     return DroneAutolandingService(
-        drone,
+        drone if drone is not None else build_drone(config.drone_connection_config),
         tracker,
         content_streamer=streamer,
         frame_buffer=frame_buffer,
         pose_buffer=PoseBuffer(),
         drone_status_buffer=DroneStatusBuffer(),
         telemetry_dps=config.streaming_config.data.dps,
+        owns_drone=owns_drone,
     )
 
 
@@ -218,6 +226,7 @@ def build_vtol_application(
     *,
     node_factory=None,
     drone_factory=None,
+    use_simulated_cam: bool = False,
 ) -> VtolApplication:
     """Build the single VTOL application runtime from the combined Pi config."""
     d3kble_application = build_vtol_d3kble_application(config.d3kble, node_factory=node_factory)
@@ -225,9 +234,14 @@ def build_vtol_application(
     try:
         drone = (drone_factory or build_drone)(config.autolanding.drone_connection_config)
         observations = MissionObservationStore()
-        flight_controller_runtime = FlightControllerObservationRuntime(drone, observations)
+        flight_controller_runtime = FlightControllerObservationRuntime(drone, observations, owns_drone=False)
         payload_runtime = VtolPayloadCommunicationRuntime(d3kble_application.payload_peers, observations)
-        mission_orchestrator = MissionOrchestrator(observations.capture_mission_snapshot)
+        landing = MissionPrecisionLanding(
+            lambda: build_landing_service(config.autolanding, use_simulated_cam=use_simulated_cam, drone=drone)
+        )
+        mission_orchestrator = MissionOrchestrator(
+            observations.capture_mission_snapshot, MissionServices(landing, drone, config.mission)
+        )
         runtime = VtolApplicationRuntime(
             flight_controller=flight_controller_runtime,
             payload_communication=payload_runtime,

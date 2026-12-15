@@ -31,6 +31,12 @@
       "fail_on_timeout": false
     }
   },
+  "mission": {
+    "landing_mode_hold_s": 5.0,
+    "mode_change_timeout_s": 5.0,
+    "landed_status_timeout_s": 2.0,
+    "precision_landing_item_seq": null
+  },
   "d3kble": {
     "devices": [
       {

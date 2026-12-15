@@ -9,7 +9,7 @@ from loguru import logger
 from vtol.application.autolanding.tracking_service import TrackingService
 from vtol.domain.buffer import DroneStatusBufferPort, FrameBufferPort, PoseBufferPort
 from vtol.domain.content_streamer import ContentStreamer
-from vtol.domain.drone import Drone
+from vtol.domain.drone import Drone, DroneStatus
 from vtol.domain.tracking import TrackingStatus
 
 
@@ -25,6 +25,7 @@ class DroneAutolandingService:
         drone_status_buffer: DroneStatusBufferPort,
         telemetry_dps: float = 5,
         shutdown_timeout_s: float = 5,
+        owns_drone: bool = True,
     ):
         if not isfinite(telemetry_dps) or telemetry_dps <= 0:
             raise ValueError("telemetry_dps must be finite and positive")
@@ -38,6 +39,8 @@ class DroneAutolandingService:
         self.content_streamer = content_streamer
         self.telemetry_dps = telemetry_dps
         self.shutdown_timeout_s = shutdown_timeout_s
+        self.owns_drone = owns_drone
+        self._last_published_capture: float | None = None
         self._threads: dict[str, Thread] = dict()
         self._tracking_started: bool = False
         self._stop_event = Event()
@@ -166,36 +169,37 @@ class DroneAutolandingService:
         waiting_period = 1.0 / max(1, self.aruco_tracker.camera.get_fps())
         self._raise_worker_failure()
         logger.info("Target position publication active at {} Hz; waiting for detections", 1 / waiting_period)
-        last_capture = None
 
         while self._tracking_started:
             start_time = time.monotonic()
-            self._raise_worker_failure()
-            drone_status = self.drone.get_status()
-            self.drone_status_buffer.set_value(drone_status)
-
-            tracking = self.pose_buffer.get_tracking_result()
-            if (
-                tracking is not None
-                and tracking.status == TrackingStatus.DETECTED
-                and tracking.uav_pose is not None
-                and tracking.captured_at_s is not None
-                and 0 <= time.monotonic() - tracking.captured_at_s < 0.4
-                and tracking.captured_at_s != last_capture
-                and drone_status.connected
-            ):
-                target = self.aruco_tracker.get_target()
-                target_size = target.length, target.length
-                self.drone.send_landing_target(
-                    tracking.uav_pose,
-                    target_size,
-                    body_from_marker=tracking.body_from_marker,
-                    captured_at_s=tracking.captured_at_s,
-                )
-                last_capture = tracking.captured_at_s
+            self.publish_target_position(self.drone.get_status())
 
             self._stop_event.wait(max(0, waiting_period - (time.monotonic() - start_time)))
         self._raise_worker_failure()
+
+    def publish_target_position(self, drone_status: DroneStatus) -> None:
+        """Publish one fresh capture using telemetry supplied by the connection owner."""
+        self._raise_worker_failure()
+        self.drone_status_buffer.set_value(drone_status)
+        tracking = self.pose_buffer.get_tracking_result()
+        if (
+            not self._closed
+            and tracking is not None
+            and tracking.status == TrackingStatus.DETECTED
+            and tracking.uav_pose is not None
+            and tracking.captured_at_s is not None
+            and 0 <= time.monotonic() - tracking.captured_at_s < 0.4
+            and tracking.captured_at_s != self._last_published_capture
+            and drone_status.connected
+        ):
+            target = self.aruco_tracker.get_target()
+            self.drone.send_landing_target(
+                tracking.uav_pose,
+                (target.length, target.length),
+                body_from_marker=tracking.body_from_marker,
+                captured_at_s=tracking.captured_at_s,
+            )
+            self._last_published_capture = tracking.captured_at_s
 
     def track_target(self):
         if self._closed or self._threads:
@@ -248,7 +252,7 @@ class DroneAutolandingService:
         if self._closed:
             return
         self._closed = True
-        logger.info("Stopping tracking, camera, WebRTC and MAVLink")
+        logger.info("Stopping landing resources (owns MAVLink={})", self.owns_drone)
         self.request_stop()
         deadline = time.monotonic() + self.shutdown_timeout_s
         errors: list[Exception] = []
@@ -270,7 +274,8 @@ class DroneAutolandingService:
         detector = getattr(self.aruco_tracker, "detector", None)
         if detector is not None:
             resources.append(("marker detector", detector.close))
-        resources.append(("drone", self.drone.close))
+        if self.owns_drone:
+            resources.append(("drone", self.drone.close))
 
         for name, close in resources:
             thread = Thread(target=close_resource, args=(name, close), name=f"autolander-close-{name}", daemon=True)

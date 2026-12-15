@@ -110,7 +110,9 @@ class DroneMavlinkBase(Drone):
             connection, self.connection = self.connection, None
             self.status.last_heartbeat_s = 0.0
             self.status.last_heartbeat_monotonic_s = None
+            self.status.mode_since_monotonic_s = None
             self.status.landed_state = LandedState.UNKNOWN
+            self.status.landed_state_timestamp_s = None
             self.status.vtol_state = VtolState.UNKNOWN
             self._mission_execution_status = MissionExecutionStatus()
             self._target_system = self._target_component = None
@@ -149,6 +151,8 @@ class DroneMavlinkBase(Drone):
                     logger.warning("MAVLink heartbeat expired; vehicle connection lost")
                     self._mission_execution_status = MissionExecutionStatus()
                     self.status.landed_state = LandedState.UNKNOWN
+                    self.status.landed_state_timestamp_s = None
+                    self.status.mode_since_monotonic_s = None
                     self.status.vtol_state = VtolState.UNKNOWN
                     self._target_system = self._target_component = None
                     self.connection.target_system = None
@@ -421,7 +425,10 @@ class DroneMavlinkBase(Drone):
         message_type = message.get_type()
         if message_type == "HEARTBEAT":
             self.status.mode_name = mavutil.mode_string_v10(message)
-            self.status.mode = DroneMode.from_str(self.status.mode_name)
+            mode = DroneMode.from_str(self.status.mode_name)
+            if mode is not self.status.mode or self.status.mode_since_monotonic_s is None:
+                self.status.mode_since_monotonic_s = time.monotonic()
+            self.status.mode = mode
             self.status.armed = bool(message.base_mode & mavlink2.MAV_MODE_FLAG_SAFETY_ARMED)
             self.status.last_heartbeat_s = time.time()
             self.status.last_heartbeat_monotonic_s = time.monotonic()
@@ -443,6 +450,7 @@ class DroneMavlinkBase(Drone):
             self.status.groundspeed_mps = math.hypot(message.vx, message.vy) / 100.0
             self.status.heading_deg = None if message.hdg == 65535 else message.hdg / 100.0
         elif message_type == "EXTENDED_SYS_STATE":
+            self.status.landed_state_timestamp_s = time.monotonic()
             self.status.vtol_state = VtolState.from_mavlink(int(message.vtol_state))
             self.status.landed_state = LandedState.from_mavlink(int(message.landed_state))
         elif message_type == "MISSION_CURRENT":
@@ -554,6 +562,7 @@ class DroneMavlinkBase(Drone):
         self._target_component = message.get_srcComponent()
         self._mission_execution_status = MissionExecutionStatus()
         self.status.landed_state = LandedState.UNKNOWN
+        self.status.landed_state_timestamp_s = None
         self.status.vtol_state = VtolState.UNKNOWN
         self.connection.target_system = self._target_system
         self.connection.target_component = self._target_component
