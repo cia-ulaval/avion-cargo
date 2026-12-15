@@ -21,15 +21,15 @@ Les modèles standards `runway`, `iris_with_gimbal` et `iris_with_standoffs` res
 
 ## Les fichiers de l'essai
 
-| Fichier | Utilisation |
-| --- | --- |
-| [worlds/runway_iris_faruco.sdf](worlds/runway_iris_faruco.sdf) | Monde Iris avec une cible FArUco au sol ; son nom interne reste `iris_runway`. |
-| [worlds/markers/faruco.png](worlds/markers/faruco.png) | Texture fractale à cinq niveaux, référencée par un chemin relatif. |
-| [models/gimbal_small_3d/model.sdf](models/gimbal_small_3d/model.sdf) | Caméra de 640 × 480 pixels, cadence demandée de 30 Hz et réglages optiques de l'essai. |
-| [config/gazebo_iris.parm](config/gazebo_iris.parm) | Paramètres du véhicule et de la nacelle pour SITL. |
-| [config/autolanding_iris_config.json](config/autolanding_iris_config.json) | Configuration d'Autolander pour le iris. |
-| [config/autolanding_vtol_config.json](config/autolanding_vtol_config.json) | Configuration d'Autolander pour le vtol. |
-| [calibration/pi_camera_calibration.yaml](calibration/pi_camera_calibration.yaml) | Calibration référencée lors de l'essai, conservée avec ses valeurs d'origine. |
+| Fichier                                                                         | Utilisation                                                                                |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [worlds/runway_iris_faruco.sdf](worlds/runway_iris_faruco.sdf)                   | Monde Iris avec une cible FArUco au sol ; son nom interne reste `iris_runway`.           |
+| [worlds/markers/faruco.png](worlds/markers/faruco.png)                           | Texture fractale à cinq niveaux, référencée par un chemin relatif.                     |
+| [models/gimbal_small_3d/model.sdf](models/gimbal_small_3d/model.sdf)             | Caméra de 640 × 480 pixels, cadence demandée de 30 Hz et réglages optiques de l'essai. |
+| [config/gazebo_iris.parm](config/gazebo_iris.parm)                               | Paramètres du véhicule et de la nacelle pour SITL.                                       |
+| [config/autolanding_iris_config.json](config/autolanding_iris_config.json)       | Configuration d'Autolander pour le iris.                                                   |
+| [config/autolanding_vtol_config.json](config/autolanding_vtol_config.json)       | Configuration d'Autolander pour le vtol.                                                   |
+| [calibration/pi_camera_calibration.yaml](calibration/pi_camera_calibration.yaml) | Calibration référencée lors de l'essai, conservée avec ses valeurs d'origine.          |
 
 Les sources et attributions des fichiers sont indiquées dans [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -41,14 +41,135 @@ L'ancien monde `runway_iris_aruco.sdf` reste disponible pour des essais ArUco av
 
 ## Tricopter QuadPlane avec Docker
 
+Le diagnostic des retournements au décollage, les collisions simplifiées, le réglage
+des roues et les tests physiques sont documentés dans le
+[guide de stabilité QuadPlane du wiki](https://github.com/cia-ulaval/avion-cargo/wiki/Stabilite-du-QuadPlane-dans-Gazebo).
+
+### Paradise Field, Lakeland (Advanced)
+
+`compose-full-mission.yaml` représente le terrain de compétition du 4999 Air Show Road.
+La piste visible mesure environ 215 × 15 m, sur un axe de **88,34° vrai** vers l'est.
+L'avion démarre 20 m après le bord ouest, à **27,9776487° N, 82,0256148° O**.
+Le lanceur SITL lit ces coordonnées et le cap dans le monde SDF. Il utilise
+**39,56 m NAVD88** comme altitude sol de référence.
+
+L'orthophoto USDA NAIP (20 juillet 2025, 30 cm source) et le relief USGS 3DEP
+(LiDAR de sol à 1 m source) couvrent 1,4 × 1,4 km au premier plan. Le paysage
+alentour s'étend sur 4,6 × 4,6 km. Les bâtiments et les arbres projettent des
+ombres sous le soleil oblique. La canopée comporte des arbres individuels
+avec des troncs et un feuillage texturé. Les positions et les hauteurs des
+arbres sont estimées avec le LiDAR et l'orthophoto.
+Une surface de contact continue remplace les triangles sous la piste pour
+stabiliser le roulement. Les volumes des bâtiments et des arbres sont visuels.
+[Sources et génération du terrain](models/paradise_field/SOURCES.md).
+
+Avec le monde Paradise Field ouvert, placez la caméra Gazebo en vue aérienne
+oblique depuis le sud-ouest. Faites ensuite pivoter la vue autour de la piste
+pour observer la parallaxe des toits et de la canopée.
+
+```bash
+docker compose exec dev gz service -s /gui/move_to/pose \
+  --reqtype gz.msgs.GUICamera --reptype gz.msgs.Boolean --timeout 3000 \
+  --req 'pose: {position: {x: -330, y: -250, z: 265}, orientation: {x: -0.09065267, y: 0.23448282, z: 0.34901584, w: 0.90276677}}'
+```
+
+Les traits orange et rouge matérialisent le départ d'entraînement et le repère de
+premier virage à **400 pi (121,92 m)**. Au nord de la piste se trouvent la charge
+et la DLZ d'entraînement, qui mesure 8 pi de côté et 4 mm d'épaisseur. Le détecteur
+est réglé pour le motif FArUco `FRACTAL_5L_6` de 1,780 m, mesuré hors marge blanche.
+Le scénario Advanced utilise la [calibration de la caméra Gazebo](calibration/gazebo_vtol_camera.yaml)
+avec la position du capteur dans le modèle VTOL.
+La position de la DLZ et les marquages officiels sont déterminés sur place.
+Le trait de départ reprend le schéma d'entraînement 2025. La distance du trait
+rouge correspond à la règle de premier virage Advanced 2027.
+[Calendrier et site SAE Aero Design](https://www.saeaerodesign.com/cdsweb/reg/UpcomingCompList.aspx).
+
+Le monde utilise **19,6 °C** au sol et un vent régulier de **3,3 m/s venant du
+090° vrai**. La température correspond aux normales NOAA 1991–2020 du 5 au 7 mars
+à Lakeland. La vitesse est la moyenne des observations horaires de mars 2023–2026
+à KLAL, calmes inclus. L'est est le secteur de provenance le plus fréquent.
+La pression de référence ISA est de 1 013,25 hPa au niveau de la mer.
+[Normales NOAA](https://www.weather.gov/media/tbw/climate/normals/LLDF1DailyTable.pdf#page=3),
+[archives horaires KLAL](https://mesonet.agron.iastate.edu/request/download.phtml?network=FL_ASOS).
+
+Pour simuler le vent moyen de jour (4,3 m/s) pendant un essai, publiez la nouvelle
+vitesse dans le repère est–nord–haut. Utilisez `x: 0` pour un essai sans vent.
+
+```bash
+docker compose exec dev gz topic -t /world/iris_runway/wind -m gz.msgs.Wind \
+  -p 'linear_velocity: {x: -4.3, y: 0, z: 0}, enable_wind: true'
+```
+
+Les flux Gazebo `/model/vtol/gnss`, `/model/vtol/air_pressure` et
+`/model/vtol/altimeter` servent de références de diagnostic. Le baromètre Gazebo
+utilise l'ISA en altitude locale. ArduPilot reçoit le mouvement, l'IMU et le
+télémètre inférieur du monde. Le correctif du connecteur JSON ajouté à l'image
+Docker lui fournit aussi le vent NED et une mesure de vitesse air qui tient
+compte de l'orientation du Pitot. Le GNSS et le baromètre de l'EKF sont émulés
+dans SITL, avec un GNSS à 5 Hz et 100 ms de latence.
+
+Avec un stockage SITL déjà utilisé, chargez `gazebo_vtol.parm` puis redémarrez
+SITL pour appliquer le type de Pitot simulé et son offset nul. Les paramètres
+enregistrés ont priorité sur les valeurs par défaut de `--add-param-file`.
+
+### Atterrir en avion sur la piste
+
+Le scénario Paradise fournit une mission complète de décollage, circuit et atterrissage
+conventionnel : [missions/paradise_fixed_wing.waypoints](missions/paradise_fixed_wing.waypoints).
+Dans la console MAVProxy de `launch-simulation.sh`, appareil posé et désarmé au point
+de départ, charger ses paramètres complémentaires puis la mission :
+
+```text
+param load /workspace/avion-cargo/simulation/config/gazebo_vtol.parm
+param load /workspace/avion-cargo/simulation/config/gazebo_fixed_wing_landing.parm
+wp load /workspace/avion-cargo/simulation/missions/paradise_fixed_wing.waypoints
+wp list
+rc 1 1500
+rc 2 1500
+rc 3 1000
+rc 4 1500
+mode FBWA
+wp set 1
+arm throttle
+mode AUTO
+```
+
+Attendre la confirmation du chargement et que GPS/EKF soit prêt avant d'armer.
+La mission se termine par `NAV_LAND` en `AUTO`. Le complément désactive l'assistance
+automatique VTOL (`Q_ASSIST_SPEED=-1`) pour permettre l'essai avion, et configure
+`RTL_AUTOLAND=2` pour son marqueur `DO_LAND_START`. Ces réglages sont mémorisés par
+SITL. Le guide du wiki détaille les réglages QuadPlane et le protocole d'essai.
+[Atterrissage avion sur piste](https://github.com/cia-ulaval/avion-cargo/wiki/Atterrissage-avion-sur-piste).
+
+Le circuit décolle vers l'est. Il prévoit une finale alignée de 305 m depuis
+20 m de hauteur (pente de 6,6 %). La cible de toucher `27.9776618, -82.0251068`
+se trouve 50 m après le trait orange et laisse environ 145 m de piste
+pour le roulage.
+
+Charger explicitement le complément de paramètres avant chaque essai : il restaure
+`AIRSPEED_CRUISE=15`, `WP_RADIUS=30` et `TECS_LAND_ARSPD=12`, même après des modifications
+dans QGC. Les fichiers `--add-param-file` fournissent des valeurs par défaut et
+ne remplacent pas les valeurs déjà mémorisées dans l'EEPROM SITL.
+
+Pour vérifier la géolocalisation et les instruments puis rejouer le circuit
+d'essai dans le conteneur :
+
+```bash
+docker compose exec -e GAZEBO_SITL_TESTS=1 dev poetry run pytest \
+  tests/vtol/integration/test_gazebo_takeoff.py::test_paradise_geolocation_and_instruments \
+  tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_fixed_wing_runway_landing -v
+```
+
+### Démarrer le scénario tricopter
+
 Docker clone `https://github.com/bertrand-awz/ardupilot.git` à la révision
 `ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version), qui contient l'API de lacet et
 l'applet `qland_yaw_alignment.lua`. Aucune copie locale d'ArduPilot n'est requise.
 Depuis la racine d'Autolander, activez le scénario tricopter puis lancez la simulation :
 
 ```bash
-docker compose -f compose.yaml -f compose-full-sim.yaml up --build --force-recreate -d dev
-COMPOSE_FILE=compose.yaml:compose-full-sim.yaml bash scripts/launch-simulation.sh
+docker compose -f compose.yaml -f compose-full-mission.yaml up --build --force-recreate -d dev
+COMPOSE_FILE=compose.yaml:compose-full-mission.yaml bash scripts/launch-simulation.sh
 ```
 
 Ajoutez vos fichiers Compose habituels pour l'affichage ou le GPU aux deux commandes.
@@ -65,7 +186,7 @@ dans le dépôt monté sous `/workspace/avion-cargo`.
 Après une modification du lanceur ou du Dockerfile, arrêtez la simulation puis
 reconstruisez et recréez le conteneur avec la commande ci-dessus. Si seules les
 variables d'environnement ou les publications de ports de Compose ont changé,
-utilisez `docker compose -f compose.yaml -f compose-full-sim.yaml up --force-recreate -d dev`,
+utilisez `docker compose -f compose.yaml -f compose-full-mission.yaml up --force-recreate -d dev`,
 avec les mêmes fichiers Compose X11/NVIDIA éventuels. Un simple `restart` n'applique
 pas ces changements. Voir les [options de `docker compose up`](https://docs.docker.com/reference/cli/docker/compose/up/).
 
@@ -89,7 +210,7 @@ en conservant vos fichiers Compose. Une recréation seule conserve le lanceur de
 l'image existante ; une modification du dépôt n'actualise pas cette copie.
 
 Le terminal doit afficher `QuadPlane precision landing script ready`, puis MAVProxy
-doit recevoir `PLND: Loaded`. Le fichier [tricopter-vtol.parm](config/tricopter-vtol.parm)
+doit recevoir `PLND: Loaded`. Le profil [gazebo_vtol.parm](config/gazebo_vtol.parm)
 active `SCR_ENABLE=1`, `PLND_ENABLED=1`, `PLND_TYPE=1` et affecte `RC7_OPTION=39`.
 En `QLOITER`, activez RC7 avec `rc 7 1900` et vérifiez `PLND: PrecLoiter enabled`.
 En `QLAND`, l'applet applique automatiquement les corrections lorsque la cible est acquise.
@@ -104,7 +225,7 @@ Pour intégrer une modification du Lua ou des sources ArduPilot, la pousser dans
 ce dépôt, actualiser le commit `ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version),
 puis exécuter `up --build --force-recreate -d dev`.
 Les paramètres, le protocole et l'installation sur un FC sont décrits dans le
-[guide d'alignement Lua](https://github.com/cia-ulaval/avion-cargo/wiki/Alignement-du-lacet-QLAND).
+[guide d&#39;alignement Lua](https://github.com/cia-ulaval/avion-cargo/wiki/Alignement-du-lacet-QLAND).
 
 Le profil tricopter vise une descente nominale de 20 m en moins de 45 secondes
 jusqu'au contact : 1,5 m/s en hauteur, ralentissement entre 14 et 8 m, puis
@@ -132,13 +253,13 @@ Après cette mise à jour, arrêtez la simulation avec `Ctrl+C`, puis appliquez 
 ports et l'environnement au conteneur depuis la racine du dépôt sur l'hôte :
 
 ```bash
-export COMPOSE_FILE=compose.yaml:compose-full-sim.yaml
+export COMPOSE_FILE=compose.yaml:compose-full-mission.yaml
 docker compose up --force-recreate -d dev
 bash scripts/launch-simulation.sh
 ```
 
 Conservez vos fichiers Compose X11/NVIDIA éventuels dans `COMPOSE_FILE` ; pour Iris,
-omettez `compose-full-sim.yaml`. Si le lanceur embarqué dans l'image a aussi changé,
+remplacez `compose-full-mission.yaml` par `compose-autolander-iris.yaml`. Si le lanceur embarqué dans l'image a aussi changé,
 ajoutez `--build`. `restart` seul n'applique pas les nouveaux ports ni les nouvelles
 variables d'environnement.
 
@@ -175,7 +296,7 @@ sim_vehicle.py -D -v ArduCopter -f JSON \
   --add-param-file="$AUTOLANDER_ROOT/simulation/config/gazebo_iris.parm"
 ```
 
-Cette commande reprend celle de l'essai. Le message `no config for frame (JSON)` peut apparaître avec cette révision ; le fichier de paramètres est fourni explicitement. SITL attend les échanges avec Gazebo. Attendez le heartbeat dans MAVProxy et laissez ce terminal ouvert. MAVProxy transmet sa sortie à `127.0.0.1:14550`, comme attendu dans le JSON. Réservez ce port à Autolander si vous ajoutez une station sol.
+Cette commande reprend celle de l'essai. Le message `no config for frame (JSON)` peut apparaître avec cette révision ; le fichier de paramètres est fourni explicitement. SITL attend les échanges avec Gazebo. Laissez ce terminal ouvert et lancez le terminal 2 pour obtenir le heartbeat dans MAVProxy. MAVProxy transmet sa sortie à `127.0.0.1:14550`, comme attendu dans le JSON. Réservez ce port à Autolander si vous ajoutez une station sol.
 
 ### Terminal 2 : Gazebo
 
@@ -214,7 +335,7 @@ Arrêtez `ros2 topic hz` avec `Ctrl+C`, mais laissez `image_bridge` fonctionner.
 Si l'environnement ArduPilot est actif dans ce terminal, quittez-le avec `deactivate` avant d'utiliser Poetry. Chargez ROS 2 avec le fichier `setup.zsh` ou `setup.bash`, puis, depuis la racine du dépôt :
 
 ```bash
-poetry run precision_landing simulation/config/autolanding_config.json --gz-simulation
+poetry run precision_landing simulation/config/autolanding_iris_config.json --gz-simulation
 ```
 
 Le JSON trouve la calibration à partir de son propre dossier. Le journal doit confirmer la connexion MAVLink, `ROS camera ready`, le démarrage du suivi et le serveur WebRTC sur `http://127.0.0.1:8085`. Ouvrez cette adresse et cliquez sur **Start stream**. Vérifiez le renouvellement de l'image, la présence de la cible et les valeurs de pose.
