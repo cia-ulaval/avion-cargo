@@ -355,14 +355,18 @@ def test_item_reached_cannot_refresh_an_expired_current_item(link):
     connection.incoming.append(heartbeat())
     drone.connect()
     drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    initial = drone.get_mission_execution_status()
+    assert MissionContext(drone.status, initial, captured_monotonic_s=clock.now).current_mission_item == 15
+
     clock.now += drone.status.heartbeat_timeout_s
     drone._handle_message(heartbeat())
     drone._handle_message(mavlink2.MAVLink_mission_item_reached_message(14))
     execution = drone.get_mission_execution_status()
+    assert execution.last_updated_monotonic_s == initial.last_updated_monotonic_s
     assert execution.last_reached_monotonic_s == clock.now
     assert execution.last_reached_item_seq == 14
     assert drone.status.connected
-    assert MissionContext(drone.status, execution).current_mission_item is None
+    assert MissionContext(drone.status, execution, captured_monotonic_s=clock.now).current_mission_item is None
     assert not drone._mission_item_is_current(15)
     clock.now += 0.1
     drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
