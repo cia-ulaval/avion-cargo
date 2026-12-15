@@ -231,3 +231,53 @@ def test_unknown_sensor_does_not_imply_deposit_or_authorize_departure(flight):
         await flight.cycle.close()
 
     asyncio.run(scenario())
+
+
+def test_hover_veto_releases_neutral_throttle_and_does_not_claim_manual_control(flight):
+    async def scenario():
+        flight.drone.request_mode.return_value = False
+        await flight.step(0)
+        await flight.step(0.1)
+        flight.drone.release_qloiter_altitude.assert_called_once()
+        assert flight.drone.request_precision_loiter.call_args.args == (False,)
+        await flight.step(0.2, DroneMode.QLOITER)
+        assert flight.repository.latest().phase is Phase.INTERRUPTED
+        flight.drone.request_mode.assert_called_once()
+        await flight.cycle.close()
+
+    asyncio.run(scenario())
+
+
+def test_restart_after_departure_request_never_replays_arm(flight):
+    async def scenario():
+        record = await flight.land(0)
+        await flight.ground(6, ParkingCompleted(record.command_id, Position(0, 0, 0)))
+        await flight.ground(7)
+        await flight.step(7.1, DroneMode.QLOITER, 0, ground=True, armed=False)
+        await flight.step(7.2, DroneMode.QLOITER, 24, ground=True, armed=False)
+        assert flight.repository.latest().phase is Phase.MISSION_RESUMPTION
+        await flight.cycle.close()
+        flight.restart()
+        for now in (8, 10, 60):
+            progress = await flight.step(now, DroneMode.QLOITER, 24, ground=True, armed=False)
+            assert progress.status is MissionProgressStatus.WAITING
+        flight.drone.request_ground_arm.assert_called_once()
+        flight.peer.request_undock.assert_awaited_once()
+        await flight.cycle.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"vision_entry_m": 40, "vision_exit_m": 40},
+        {"vision_entry_m": 50, "vision_exit_m": 40},
+        {"vision_entry_m": 0},
+        {"plan_tolerance_m": float("nan")},
+        {"simulated_operation": "first_leg"},
+    ],
+)
+def test_invalid_approach_configuration_is_rejected(change):
+    with pytest.raises(ValueError):
+        replace(DLZ, **change)

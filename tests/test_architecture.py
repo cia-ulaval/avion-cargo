@@ -16,6 +16,7 @@ TECHNICAL_MODULES = {
     "cv2",
     "picamera2",
     "pymavlink",
+    "sqlite3",
     "aiohttp",
     "aiortc",
     "av",
@@ -41,6 +42,20 @@ LAYER_RULES = (
     (
         "vtol/application",
         {"vtol.infrastructure", "vtol.ui", "vtol.composition", "vtol.simulation"},
+    ),
+    (
+        "vtol/application/intervention",
+        {
+            "vtol.application.mission",
+            "vtol.application.autolanding",
+            "vtol.domain.drone",
+            "vtol.domain.mission.execution_status",
+            "vtol.domain.mission.plan",
+            "vtol.domain.payload_peer",
+            "shared.infrastructure",
+            "pymavlink",
+            "sqlite3",
+        },
     ),
     (
         "payload/domain",
