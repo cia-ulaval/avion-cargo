@@ -106,7 +106,15 @@ class Simulation:
                 message, f"/model/vtol/{sensor}", lambda reading, name=sensor: self.sensors.__setitem__(name, reading)
             )
         self.env = os.environ.copy()
-        self.env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+        # Even without a camera, Gazebo initializes Ogre for the sensor system.
+        # Apply the same EGL selection to direct pytest runs and benchmark flights.
+        if "LIBGL_ALWAYS_SOFTWARE" not in self.env:
+            nvidia_egl = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+            if Path("/dev/nvidia0").is_char_device() and os.access(nvidia_egl, os.R_OK):
+                self.env["LIBGL_ALWAYS_SOFTWARE"] = "0"
+                self.env.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", nvidia_egl)
+            else:
+                self.env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         self.env.update(
             GZ_PARTITION=partition,
             LP_NUM_THREADS="2",
