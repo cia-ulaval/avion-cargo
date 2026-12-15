@@ -26,7 +26,16 @@ sudo apt install ros-jazzy-ros-gz-image
 poetry install --with faruco
 ```
 
-La commande `image_bridge` est décrite dans la [documentation de ros_gz_image](https://docs.ros.org/en/jazzy/p/ros_gz_image/). Les révisions présentes lors de la copie sont conservées dans les fichiers `versions/*.version` et `versions/*.distribution`. Utilisez ces révisions d'ArduPilot et du plugin pour retrouver la même base de simulation. Docker clone et compile le [dépôt ArduPilot patché](https://github.com/bertrand-awz/ardupilot), avec son API de lacet QLAND, et utilise la révision fixée du plugin ArduPilot Gazebo.
+La commande `image_bridge` est décrite dans la [documentation de ros_gz_image](https://docs.ros.org/en/jazzy/p/ros_gz_image/).
+Pour reproduire la simulation hors Docker, utilisez les mêmes révisions que l'image.
+
+| Dépôt | Révision compilée par Docker |
+| --- | --- |
+| [ArduPilot avec l'API de lacet QLAND](https://github.com/bertrand-awz/ardupilot) | [ardupilot.version](versions/ardupilot.version) |
+| [Plugin Gazebo avec simulation du Pitot](https://github.com/bertrand-awz/ardupilot_gazebo) | [ardupilot_gazebo_plugin.version](versions/ardupilot_gazebo_plugin.version) |
+
+Pour modifier le firmware ou le plugin, publiez le commit dans le dépôt concerné,
+puis mettez à jour le fichier de version correspondant et reconstruisez l'image.
 
 Les modèles standards `runway`, `iris_with_gimbal` et `iris_with_standoffs` restent fournis par le plugin ArduPilot. Le dossier `models/gimbal_small_3d` contient la caméra modifiée et doit être recherché avant les modèles standards.
 
@@ -114,9 +123,9 @@ docker compose exec dev gz topic -t /world/iris_runway/wind -m gz.msgs.Wind \
 Les flux Gazebo `/model/vtol/gnss`, `/model/vtol/air_pressure` et
 `/model/vtol/altimeter` servent de références de diagnostic. Le baromètre Gazebo
 utilise l'ISA en altitude locale. ArduPilot reçoit le mouvement, l'IMU et le
-télémètre inférieur du monde. Le correctif du connecteur JSON ajouté à l'image
-Docker lui fournit aussi le vent NED et une mesure de vitesse air qui tient
-compte de l'orientation du Pitot. Le GNSS et le baromètre de l'EKF sont émulés
+télémètre inférieur du monde. L'option `simulate_pitot` du [modèle VTOL](models/vtol/model.sdf)
+active l'envoi du vent NED et de la vitesse air par le plugin Gazebo via JSON.
+La mesure tient compte de l'orientation du Pitot. Le GNSS et le baromètre de l'EKF sont émulés
 dans SITL, avec un GNSS à 5 Hz et 100 ms de latence.
 
 Avec un stockage SITL déjà utilisé, chargez `gazebo_vtol.parm` puis redémarrez
