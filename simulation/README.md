@@ -1,12 +1,23 @@
 # Simulation complète d'Autolander
 
-Ce dossier fournit les mondes Iris et tricopter, la caméra modifiée, les paramètres SITL
-et la configuration d'Autolander. La simulation utilise une cible FArUco `FRACTAL_5L_6`
-de **8 pieds de côté (2,4384 m)**, mesurés sur le marqueur extérieur hors marge blanche.
+**[Choisir et lancer un scénario de vol](SCENARIOS.md)** — commencez par le
+tableau des scénarios pour préparer Docker, charger les paramètres et le plan
+dans MAVProxy, vérifier le résultat et arrêter la simulation.
 
-La procédure suit les quatre terminaux de l'essai. Elle démarre le contrôleur et le monde, relaie les images vers ROS 2, puis lance Autolander lorsque les deux flux sont disponibles.
+- [Circuit avion](SCENARIOS.md#circuit-avion) et [quatre circuits Advanced](SCENARIOS.md#circuits-advanced) à Paradise Field
+- [Dépôt, récupération et absence de réponse](SCENARIOS.md#variantes-du-transfert)
+- Atterrissage de précision sur la piste [QuadPlane](SCENARIOS.md#quadplane-sur-marqueur) ou [Iris](SCENARIOS.md#iris-sur-marqueur)
+- [Vols automatiques, chronométrage et lacet](SCENARIOS.md#essais-automatiques) et [essais au sol](SCENARIOS.md#essais-au-sol)
+
+Ce document détaille les modèles, la configuration, les résultats et les
+diagnostics. Les pistes Iris et QuadPlane utilisent un marqueur FArUco
+`FRACTAL_5L_6` de **2,4384 m** hors marge blanche. À [Paradise Field](#paradise-field-lakeland-advanced),
+c’est la DLZ qui mesure 2,4384 m de côté. Le motif mesure **1,780 m**.
 
 ## Ce qu'il vous faut
+
+Pour Docker, suivez [la préparation du conteneur](SCENARIOS.md#préparer-docker).
+Les installations ci-dessous concernent [Iris hors Docker](#démarrer-avec-quatre-terminaux).
 
 Installez Autolander, ArduPilot SITL, ROS 2 Jazzy, Gazebo Harmonic et le plugin ArduPilot en suivant le wiki. Pour le pont d'images utilisé ici, installez également :
 
@@ -27,17 +38,17 @@ Les modèles standards `runway`, `iris_with_gimbal` et `iris_with_standoffs` res
 | [worlds/markers/faruco.png](worlds/markers/faruco.png)                           | Texture fractale à cinq niveaux, référencée par un chemin relatif.                     |
 | [models/gimbal_small_3d/model.sdf](models/gimbal_small_3d/model.sdf)             | Caméra de 640 × 480 pixels, cadence demandée de 30 Hz et réglages optiques de l'essai. |
 | [config/gazebo_iris.parm](config/gazebo_iris.parm)                               | Paramètres du véhicule et de la nacelle pour SITL.                                       |
-| [config/autolanding_iris_config.json](config/autolanding_iris_config.json)       | Configuration d'Autolander pour le iris.                                                   |
-| [config/autolanding_vtol_config.json](config/autolanding_vtol_config.json)       | Configuration d'Autolander pour le vtol.                                                   |
+| [config/autolanding_iris_config.json](config/autolanding_iris_config.json)       | Configuration d'Autolander pour Iris.                                                   |
+| [config/autolanding_vtol_config.json](config/autolanding_vtol_config.json)       | Configuration d'Autolander pour le QuadPlane.                                                   |
 | [calibration/pi_camera_calibration.yaml](calibration/pi_camera_calibration.yaml) | Calibration référencée lors de l'essai, conservée avec ses valeurs d'origine.          |
 
 Les sources et attributions des fichiers sont indiquées dans [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-La texture de 1440 pixels contient un marqueur extérieur de 1248 pixels et une marge
+Sur les pistes Iris et QuadPlane, la texture de 1440 pixels contient un marqueur extérieur de 1248 pixels et une marge
 blanche de 96 pixels de chaque côté. Les surfaces Gazebo mesurent donc 2,8135384615 m
 de côté, afin que le marqueur lui-même mesure exactement 2,4384 m, comme `targeted_marker.length`.
 Le niveau fractal est choisi automatiquement par le détecteur selon la portion visible.
-L'ancien monde `runway_iris_aruco.sdf` reste disponible pour des essais ArUco avec une configuration adaptée.
+Le guide indique aussi [comment sélectionner le monde Iris ArUco et son détecteur](SCENARIOS.md#iris-sur-marqueur).
 
 ## Tricopter QuadPlane avec Docker
 
@@ -114,9 +125,10 @@ enregistrés ont priorité sur les valeurs par défaut de `--add-param-file`.
 
 ### Mission Advanced avec arrêt sur la DLZ
 
-Importez [paradise_advanced.waypoints](missions/paradise_advanced.waypoints) dans
-QGroundControl ou chargez le fichier avec MAVProxy. Le parcours utilise le scénario
-`compose-full-mission.yaml`. Les altitudes de navigation sont relatives au départ
+Suivez [la procédure Advanced dans MAVProxy](SCENARIOS.md#circuits-advanced).
+Le plan de référence [paradise_advanced.waypoints](missions/paradise_advanced.waypoints)
+peut aussi être importé dans QGroundControl. Il utilise `compose-full-mission.yaml`.
+Les altitudes de navigation sont relatives au départ
 sur la piste. Le redécollage monte de 20 m au-dessus de la DLZ.
 
 | Items  | Phase                                                                                                                            |
@@ -174,7 +186,7 @@ désarmé et que la télémétrie au sol est valide. Il demande `QLOITER`, séle
 l'item 16, attend l'armement normal et rend la navigation à ArduPilot en `AUTO`.
 Le délai et l'identité du payload se règlent dans le
 [profil du compagnon](config/main_vtol_config.json). Pour tester le retour sans
-confirmation, gardez `avion-payload` arrêté pendant le vol. Le
+confirmation, utilisez [la variante sans réponse](SCENARIOS.md#variantes-du-transfert). Le
 [profil du payload](config/main_payload_config.json) définit son délai de réponse.
 Les journaux `avion-vtol.log` et `avion-payload.log` se trouvent dans le répertoire
 `logs/simulation` horodaté affiché par le lanceur.
@@ -190,52 +202,62 @@ Ce sélecteur simule la décision en attendant le capteur d'arrimage.
 
 Les applications utilisent `data/interventions.sqlite3` sur le Pi et
 `data/simulated-transfers.sqlite3` pour la charge simulée. Pour isoler un
-scénario, choisir des chemins dédiés avec `VTOL_INTERVENTION_DB` et
-`PAYLOAD_SIMULATION_DB`. Conserver les mêmes fichiers lors d'un redémarrage
+scénario, ajoutez `VTOL_INTERVENTION_DB` et `PAYLOAD_SIMULATION_DB`
+dans `services.dev.environment` de la [surcharge locale](SCENARIOS.md#profil-local-du-compagnon)
+avec des chemins dédiés sous `/workspace/avion-cargo/data/`.
+Conservez les mêmes fichiers lors d'un redémarrage
 ou entre les deux sorties d'un même scénario. Le Pi attend une preuve de
 nouvelle sortie avant d'autoriser une autre intervention.
 Le [banc de comparaison](#comparer-les-circuits-advanced-chronométrés)
 utilise un journal temporaire et une charge de test pour chaque essai de dépôt.
 
-Le lanceur `avion-vtol` charge ROS 2 Jazzy et utilise le Python de `.venv`.
-Pour lancer le compagnon seul depuis le conteneur déjà démarré, le script
-monté dans le dépôt est disponible directement.
+Pour diagnostiquer chaque processus séparément, préparez `dev` avec
+`compose-full-mission.yaml` et laissez `launch-simulation.sh` arrêté.
+Exécutez chaque commande ci-dessous dans un **terminal hôte distinct**.
+Commencez par le monde et le pont d’images.
+
+```bash
+docker compose exec dev avion-gazebo
+```
+
+```bash
+docker compose exec dev avion-image-bridge
+```
+
+Attendez que Gazebo ait créé les périphériques D3K virtuels. Démarrez
+ensuite le compagnon, qui charge ROS 2 Jazzy et utilise le Python de `.venv`.
 
 ```bash
 docker compose exec dev bash docker/avion-vtol.sh
 ```
 
-Avec les services démarrés séparément, lancez aussi le payload dans un autre
-terminal pour recevoir la confirmation.
+Lancez la charge pour recevoir la confirmation. Pour tester l’absence de
+réponse en vol interactif, omettez uniquement cette commande.
 
 ```bash
 docker compose exec dev .venv/bin/python -m payload.main --config simulation/config/main_payload_config.json
 ```
 
+Terminez par SITL et utilisez sa console MAVProxy pour
+[charger le plan Advanced](SCENARIOS.md#circuits-advanced).
+
+```bash
+docker compose exec dev avion-sitl
+```
+
+À la fin, arrêtez chaque processus avec `Ctrl+C` dans son terminal. Dans
+ce mode, les messages apparaissent directement dans les terminaux.
+
 Le règlement SAE 2027 demande un déchargement en moins d'une minute et limite
 la mission complète à quatre minutes (p. 38–39). Les 45 s correspondent au délai
 choisi pour ce scénario.
 
-Pour sélectionner le plan et démarrer la première branche dans MAVProxy,
-attendez que le GPS et l'EKF soient prêts sur la piste.
+Les [commandes de départ](SCENARIOS.md#départ-commun) sont communes aux cinq
+plans de Paradise Field. En fonctionnement normal, le compagnon gère la reprise.
 
-```text
-param load /workspace/avion-cargo/simulation/config/gazebo_vtol.parm
-param load /workspace/avion-cargo/simulation/config/gazebo_fixed_wing_landing.parm
-param load /workspace/avion-cargo/simulation/config/gazebo_advanced.parm
-wp load /workspace/avion-cargo/simulation/missions/paradise_advanced.waypoints
-rc 1 1500
-rc 2 1500
-rc 3 1000
-rc 4 1500
-mode FBWA
-wp set 1
-arm throttle
-mode AUTO
-```
-
-Pour reprendre manuellement depuis la DLZ après un posé et un désarmement
-confirmés en `QLAND`, sélectionnez l'item 16 avant de reprendre `AUTO`.
+Pour un essai de reprise manuelle avec le compagnon arrêté, attendez le posé
+et le désarmement confirmés en `QLAND` sur la DLZ. Sélectionnez l'item 16
+avant de reprendre `AUTO`.
 
 ```text
 mode QLOITER
@@ -333,8 +355,9 @@ réglages et données de guidage.
 #### Comparer les circuits Advanced
 
 Le [banc de simulation](benchmark_gazebo_missions.sh) lance un seul profil ou compare
-plusieurs profils dans les mêmes conditions. Depuis la racine du dépôt, avec
-le conteneur de développement démarré, ouvrez le menu et entrez par exemple
+plusieurs profils dans les mêmes conditions. [Préparez le conteneur](SCENARIOS.md#préparer-docker)
+et gardez `simulated_operation` à `deposit`. Le banc démarre lui-même Gazebo
+et SITL. Depuis la racine du dépôt sur l’hôte, ouvrez le menu et entrez par exemple
 `1 2` pour comparer Livraison rapide et Retour compact.
 
 ```bash
@@ -362,7 +385,7 @@ docker compose exec -T dev bash simulation/benchmark_gazebo_missions.sh livraiso
 docker compose exec -T dev bash simulation/benchmark_gazebo_missions.sh --all -n 2 --guidance pose --deposit timeout
 
 # Vérifier les fichiers et l'ordre de passage sans démarrer Gazebo
-bash simulation/benchmark_gazebo_missions.sh reference vtol-bas -n 2 --dry-run
+docker compose exec -T dev bash simulation/benchmark_gazebo_missions.sh reference vtol-bas -n 2 --dry-run
 ```
 
 - `--list` affiche les quatre profils. `--all` les sélectionne tous. Le banc
@@ -452,19 +475,21 @@ la cadence du simulateur font varier le temps mesuré à la montre.
 
 Le test opt-in suivant crée son instance Gazebo et ArduPlane dans un répertoire
 temporaire, avec ses propres ports. Exécutez-le depuis la racine du dépôt
-dans le conteneur de développement. Pour mesurer avec la caméra, chargez
-aussi l'environnement ROS 2 Jazzy et exportez `GAZEBO_ADVANCED_CAMERA=1`.
+dans le conteneur de développement (`docker compose exec dev bash` depuis l’hôte).
+Pour utiliser la caméra, exportez `GAZEBO_ADVANCED_CAMERA=1` avant le test.
 
 ```bash
+source /opt/ros/jazzy/setup.bash
+essai=$(mktemp -d)
 GAZEBO_SITL_TESTS=1 \
 GAZEBO_ADVANCED_MISSION=simulation/missions/paradise_advanced_retour_compact.waypoints \
 GAZEBO_ADVANCED_PARAMETERS=simulation/config/gazebo_advanced_retour_compact.parm \
 .venv/bin/python -m pytest \
-  --basetemp=/tmp/paradise-advanced-chrono \
+  --basetemp="$essai/pytest" \
   'tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_advanced_lands_at_dlz_and_returns_to_runway[confirmed]'
 
 .venv/bin/python simulation/analyze_gazebo_trace.py --output logs/paradise-advanced-chrono/retour-compact-rejoue \
-  "Retour compact=$(find /tmp/paradise-advanced-chrono -name trace.json -print -quit)"
+  "Retour compact=$(find "$essai/pytest" -name trace.json -print -quit)"
 ```
 
 Le chronomètre suit Gazebo du premier mouvement sur la piste à l'arrêt
@@ -488,25 +513,8 @@ de vol officielles restent à vérifier pour la compétition.
 
 Le scénario Paradise fournit une mission complète de décollage, circuit et atterrissage
 conventionnel : [missions/paradise_fixed_wing.waypoints](missions/paradise_fixed_wing.waypoints).
-Dans la console MAVProxy de `launch-simulation.sh`, appareil posé et désarmé au point
-de départ, charger ses paramètres complémentaires puis la mission :
-
-```text
-param load /workspace/avion-cargo/simulation/config/gazebo_vtol.parm
-param load /workspace/avion-cargo/simulation/config/gazebo_fixed_wing_landing.parm
-wp load /workspace/avion-cargo/simulation/missions/paradise_fixed_wing.waypoints
-wp list
-rc 1 1500
-rc 2 1500
-rc 3 1000
-rc 4 1500
-mode FBWA
-wp set 1
-arm throttle
-mode AUTO
-```
-
-Attendre la confirmation du chargement et que GPS/EKF soit prêt avant d'armer.
+La [procédure du circuit avion](SCENARIOS.md#circuit-avion) indique les
+fichiers à charger et les commandes de départ dans MAVProxy.
 La mission se termine par `NAV_LAND` en `AUTO`. Le complément désactive l'assistance
 automatique VTOL (`Q_ASSIST_SPEED=-1`) pour permettre l'essai avion, et configure
 `RTL_AUTOLAND=2` pour son marqueur `DO_LAND_START`. Ces réglages sont mémorisés par
@@ -523,30 +531,17 @@ Charger explicitement le complément de paramètres avant chaque essai : il rest
 dans QGC. Les fichiers `--add-param-file` fournissent des valeurs par défaut et
 ne remplacent pas les valeurs déjà mémorisées dans l'EEPROM SITL.
 
-Pour vérifier la géolocalisation et les instruments puis rejouer le circuit
-d'essai dans le conteneur :
-
-```bash
-docker compose exec -e GAZEBO_SITL_TESTS=1 dev poetry run pytest \
-  tests/vtol/integration/test_gazebo_takeoff.py::test_paradise_geolocation_and_instruments \
-  tests/vtol/integration/test_gazebo_takeoff.py::test_gazebo_fixed_wing_runway_landing -v
-```
+Les [essais automatiques](SCENARIOS.md#décollages-isolés-et-circuit-avion)
+permettent de vérifier les instruments et de rejouer ce circuit dans Gazebo.
 
 ### Démarrer le scénario tricopter
 
-Docker clone `https://github.com/bertrand-awz/ardupilot.git` à la révision
-`ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version), qui contient l'API de lacet et
-l'applet `qland_yaw_alignment.lua`. Aucune copie locale d'ArduPilot n'est requise.
-Depuis la racine d'Autolander, activez le scénario tricopter puis lancez la simulation :
+Choisissez [la piste QuadPlane](SCENARIOS.md#quadplane-sur-marqueur) pour
+tester la précision seule ou [Paradise Field](SCENARIOS.md#paradise-field)
+pour piloter une mission. Suivez [la préparation Docker](SCENARIOS.md#préparer-docker)
+puis [le lancement interactif](SCENARIOS.md#lancement-interactif). Aucune
+copie locale d’ArduPilot n’est requise.
 
-```bash
-docker compose -f compose.yaml -f compose-full-mission.yaml up --build --force-recreate -d dev
-COMPOSE_FILE=compose.yaml:compose-full-mission.yaml bash scripts/launch-simulation.sh
-```
-
-Ajoutez vos fichiers Compose habituels pour l'affichage ou le GPU aux deux commandes.
-La préparation Docker installe le groupe optionnel `faruco`. Pour un conteneur existant
-dont les dépendances ont déjà été préparées, exécutez `docker compose exec dev poetry install --with dev,faruco`.
 Après un changement de cible ou de dimensions, relancez Gazebo et Autolander pour charger
 à la fois le monde et les paramètres de détection.
 Le [Dockerfile](../Dockerfile) définit directement le script `/usr/local/bin/avion-sitl`
@@ -555,12 +550,10 @@ Le lancement complet et le raccourci `avion-sitl` exécutent cette même version
 figée lors de la construction de l'image. Les paramètres de simulation sont lus
 dans le dépôt monté sous `/workspace/avion-cargo`.
 
-Après une modification du lanceur ou du Dockerfile, arrêtez la simulation puis
-reconstruisez et recréez le conteneur avec la commande ci-dessus. Si seules les
-variables d'environnement ou les publications de ports de Compose ont changé,
-utilisez `docker compose -f compose.yaml -f compose-full-mission.yaml up --force-recreate -d dev`,
-avec les mêmes fichiers Compose X11/NVIDIA éventuels. Un simple `restart` n'applique
-pas ces changements. Voir les [options de `docker compose up`](https://docs.docker.com/reference/cli/docker/compose/up/).
+Après une modification du lanceur intégré à l’image ou du Dockerfile,
+arrêtez la simulation et utilisez `docker compose up --build --force-recreate -d dev`
+en conservant le `COMPOSE_FILE` choisi. Pour une modification des variables
+ou des ports de Compose, `docker compose up --force-recreate -d dev` suffit.
 
 Avant chaque démarrage d'ArduPlane, le lanceur vérifie et installe
 `scripts/plane_precland.lua` et `scripts/qland_yaw_alignment.lua` dans le dossier ArduPilot utilisé comme répertoire de travail
@@ -594,7 +587,7 @@ initialisé par le fichier de valeurs par défaut de SITL sur cette révision.
 `QYAW_MIN_HGT=4` l'arrête sous quatre mètres au-dessus de la cible.
 Le Dockerfile compile le firmware et inclut les applets depuis le dépôt patché.
 Pour intégrer une modification du Lua ou des sources ArduPilot, la pousser dans
-ce dépôt, actualiser le commit `ardupilot=` de [versions/ardupilot.version](versions/ardupilot.version),
+ce dépôt, actualiser le commit dans [versions/ardupilot.version](versions/ardupilot.version),
 puis exécuter `up --build --force-recreate -d dev`.
 Les paramètres, le protocole et l'installation sur un FC sont décrits dans le
 [guide d&#39;alignement Lua](https://github.com/cia-ulaval/avion-cargo/wiki/Alignement-du-lacet-QLAND).
@@ -621,19 +614,8 @@ Le service `dev` publie une sortie MAVLink TCP de MAVProxy sur
 reste utilisée par MAVProxy pour communiquer avec ArduPlane ; la sortie UDP
 `127.0.0.1:14550` reste destinée à Autolander dans le conteneur.
 
-Après cette mise à jour, arrêtez la simulation avec `Ctrl+C`, puis appliquez les
-ports et l'environnement au conteneur depuis la racine du dépôt sur l'hôte :
-
-```bash
-export COMPOSE_FILE=compose.yaml:compose-full-mission.yaml
-docker compose up --force-recreate -d dev
-bash scripts/launch-simulation.sh
-```
-
-Conservez vos fichiers Compose X11/NVIDIA éventuels dans `COMPOSE_FILE` ; pour Iris,
-omettez `compose-full-mission.yaml`. Si le lanceur embarqué dans l'image a aussi changé,
-ajoutez `--build`. `restart` seul n'applique pas les nouveaux ports ni les nouvelles
-variables d'environnement.
+Conservez [la sélection Compose du scénario](SCENARIOS.md#préparer-docker),
+y compris pour Iris. La liaison est disponible une fois MAVProxy démarré.
 
 Dans QGroundControl sur le même hôte, ouvrez **Settings → Comm Links → Add New Link** :
 
@@ -656,7 +638,7 @@ Voir la [gestion des liaisons QGroundControl](https://docs.qgroundcontrol.com/ma
 
 ## Démarrer avec quatre terminaux
 
-Ouvrez chaque terminal à la racine du dépôt Autolander, là où se trouve `pyproject.toml`. Les exemples supposent qu'ArduPilot est installé dans `~/ardupilot` et son environnement Python dans `~/venv-ardupilot` ; adaptez ces chemins à votre installation.
+Cette procédure reproduit l’essai Iris hors Docker. Ouvrez chaque terminal à la racine du dépôt Autolander, là où se trouve `pyproject.toml`. Les exemples supposent qu'ArduPilot est installé dans `~/ardupilot` et son environnement Python dans `~/venv-ardupilot` ; adaptez ces chemins à votre installation.
 
 ### Terminal 1 : ArduPilot SITL
 
@@ -668,7 +650,7 @@ sim_vehicle.py -D -v ArduCopter -f JSON \
   --add-param-file="$AUTOLANDER_ROOT/simulation/config/gazebo_iris.parm"
 ```
 
-Cette commande reprend celle de l'essai. Le message `no config for frame (JSON)` peut apparaître avec cette révision ; le fichier de paramètres est fourni explicitement. SITL attend les échanges avec Gazebo. Attendez le heartbeat dans MAVProxy et laissez ce terminal ouvert. MAVProxy transmet sa sortie à `127.0.0.1:14550`, comme attendu dans le JSON. Réservez ce port à Autolander si vous ajoutez une station sol.
+Cette commande reprend celle de l'essai. Le message `no config for frame (JSON)` peut apparaître avec cette révision ; le fichier de paramètres est fourni explicitement. SITL attend les échanges avec Gazebo. Laissez ce terminal ouvert et lancez le terminal 2 pour obtenir le heartbeat dans MAVProxy. MAVProxy transmet sa sortie à `127.0.0.1:14550`, comme attendu dans le JSON. Réservez ce port à Autolander si vous ajoutez une station sol.
 
 ### Terminal 2 : Gazebo
 
@@ -710,32 +692,18 @@ Si l'environnement ArduPilot est actif dans ce terminal, quittez-le avec `deacti
 poetry run precision_landing simulation/config/autolanding_iris_config.json --gz-simulation
 ```
 
-Le JSON trouve la calibration à partir de son propre dossier. Le journal doit confirmer la connexion MAVLink, `ROS camera ready`, le démarrage du suivi et le serveur WebRTC sur `http://127.0.0.1:8085`. Ouvrez cette adresse et cliquez sur **Start stream**. Vérifiez le renouvellement de l'image, la présence de la cible et les valeurs de pose.
+Le JSON trouve la calibration à partir de son propre dossier. Le journal doit confirmer la connexion MAVLink, `ROS camera ready`, le démarrage du suivi et le serveur WebRTC sur `http://127.0.0.1:8085`. Ouvrez cette adresse et cliquez sur **Start stream**. Vérifiez que l’image se renouvelle. Attendez la montée pour vérifier l’acquisition de la cible et les valeurs de pose.
+
+## Tester l'atterrissage dans SITL
+
+Dans la console MAVProxy du terminal 1, suivez [les étapes de vol Iris](SCENARIOS.md#iris-sur-marqueur).
+En cas de redémarrage de SITL, relancez la commande du terminal 1.
+Autolander transmet la position de la cible. MAVProxy commande le décollage et le mode `LAND`.
 
 Si l'état reste `NOT_FOUND`, vérifiez que la cible est visible, que `faruco-bridge` est installé,
 puis le type `faruco`, le preset `FRACTAL_5L_6`, la taille `2.4384` et la texture chargée par Gazebo.
 
 Pour terminer, arrêtez Autolander avec `Ctrl+C`, puis le pont d'images, SITL et Gazebo dans leurs terminaux.
-
-## Tester l'atterrissage dans SITL
-
-Le lancement d'Autolander ne déclenche pas l'atterrissage. Après avoir vérifié l'image, la détection et MAVLink, configurez ArduCopter dans la console MAVProxy du terminal 1 :
-
-```text
-param set PLND_ENABLED 1
-param set PLND_TYPE 1
-```
-
-Redémarrez SITL si ArduPilot le demande, puis reproduisez la procédure de vol simulé prévue par votre configuration. Par exemple, seulement lorsque SITL est prêt :
-
-```text
-mode guided
-arm throttle
-takeoff 5
-mode land
-```
-
-MAVProxy ou la station sol restent responsables de l'armement, du décollage, du mode `LAND` et de l'arrêt d'urgence. Autolander transmet la position de la cible ; il ne commande pas ces actions.
 
 ## État du scénario conservé
 

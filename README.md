@@ -41,8 +41,9 @@ présente les objectifs, les livrables et les profils recherchés.
 Les commandes d’installation, d’exécution, de gestion des dépendances, de formatage et de tests sont regroupées dans
 **[Commandes pour développeurs](https://github.com/cia-ulaval/avion-cargo/wiki/Commandes-pour-developpeurs)**.
 
-Le [guide de simulation QuadPlane](simulation/README.md#tricopter-quadplane-avec-docker) décrit le lancement Docker
-et l'installation automatique du script nécessaire au centrage sur le marqueur en `QLOITER` et `QLAND`.
+Le [guide des scénarios de simulation](simulation/SCENARIOS.md) fournit les commandes Docker et MAVProxy
+pour Iris, le QuadPlane et les cinq plans de Paradise Field. La [référence de simulation](simulation/README.md)
+explique le centrage en `QLOITER` et `QLAND`, les paramètres de vol et les résultats du banc.
 
 ## Mission du Raspberry Pi
 
