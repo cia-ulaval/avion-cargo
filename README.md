@@ -41,23 +41,30 @@ présente les objectifs, les livrables et les profils recherchés.
 Les commandes d’installation, d’exécution, de gestion des dépendances, de formatage et de tests sont regroupées dans
 **[Commandes pour développeurs](https://github.com/cia-ulaval/avion-cargo/wiki/Commandes-pour-developpeurs)**.
 
-Le [guide de simulation QuadPlane](simulation/README.md#tricopter-quadplane-avec-docker) décrit le lancement Docker
-et l'installation automatique du script nécessaire au centrage sur le marqueur en `QLOITER` et `QLAND`.
+Le [guide des scénarios de simulation](simulation/SCENARIOS.md) fournit les commandes Docker et MAVProxy
+pour Iris, le QuadPlane et les cinq plans de Paradise Field. La [référence de simulation](simulation/README.md)
+explique le centrage en `QLOITER` et `QLAND`, les paramètres de vol et les résultats du banc.
 
 ## Mission du Raspberry Pi
 
 `poetry run run_vtol --config config/vtol.example.json` exécute la mission du Pi.
 Ajoutez `--gz-simulation` pour utiliser la caméra Gazebo ; le lanceur Docker `avion-vtol` le fait automatiquement.
-Le FC reste responsable du décollage avion, des waypoints, du redécollage VTOL et du retour avion.
-La machine à états du Pi suit ces phases et possède les actions nécessaires à l'atterrissage de précision.
+Les [deux profils de mission](docs/decisions-intervention.md) partagent le même moteur de décision.
+Avec `mission.dlz_delivery`, le Pi coordonne aussi le transfert et la reprise de la mission sur la DLZ.
+
+### Assistance à l’atterrissage par défaut
+
+En l’absence de `mission.dlz_delivery`, le FC reste responsable du décollage avion,
+des waypoints, du redécollage VTOL et du retour avion. Les états du Pi observent
+ces phases et décident quand intervenir. Le cycle d’assistance exécute leurs décisions.
 
 | État du Pi | Comportement et transition |
 | --- | --- |
-| `idle` | Observe le FC pendant le trajet. Un décollage initial observé mène à `plane_takeoff`. En vol, 5 secondes continues en `QLOITER` mènent à `landing_activation` ; une entrée directe en `QLAND` mène à `vtol_land`. |
+| `idle` | Observe le FC pendant le trajet. Un décollage initial observé mène à `plane_takeoff`. Par défaut, 5 secondes continues en vol en `QLOITER` mènent à `landing_activation`. Une entrée directe en `QLAND` ou une étape d’atterrissage `AUTO` reconnue mène à `vtol_land`. |
 | `plane_takeoff` | Observe le décollage exécuté par le FC, puis retourne à `idle` pour le trajet vers le marqueur. |
 | `landing_activation` | Demande `QLAND` une seule fois, uniquement si le FC est encore en `QLOITER`, puis attend sa confirmation par télémétrie. |
 | `vtol_land` | Ouvre la caméra, démarre la détection et WebRTC, et publie les mesures `LANDING_TARGET`. Une confirmation récente `ON_GROUND` mène à `payload_transfer`. |
-| `payload_transfer` | Étape réservée : aucune commande de dépôt, de désarrimage ou de redécollage. Attend le redécollage observé du FC. |
+| `payload_transfer` | Attend le redécollage observé du FC sans commander la charge ni le redécollage. |
 | `vtol_takeoff` | Observe le redécollage du FC et attend la transition vers le vol avion. |
 | `return_home` | Observe le retour avion exécuté par le FC. Aucun atterrissage final n'est ajouté au plan. |
 | `mission_failed` | Conserve les communications et rapporte une erreur de démarrage, d'exécution ou de confirmation de mode. Un redémarrage de l'application est nécessaire pour réessayer. |
