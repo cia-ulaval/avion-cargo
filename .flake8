@@ -3,4 +3,4 @@ max-line-length = 120
 # Keep the declared base checks independent of system-wide Flake8 plugins.
 select = E,F,W,C90
 ignore = E203, W503, E704
-exclude = .git, .github, .idea, .vscode, __pycache__, build, dist, docs, .venv, venv, .env, env
+exclude = .git, .github, .idea, .vscode, __pycache__, build, dist, docs, logs, .venv, venv, .env, env
