@@ -345,10 +345,10 @@ for entry in "$@"; do
   fi
   case "$entry" in
     avion-gazebo)
-      require_file AVION_WORLD /workspace/avion-cargo/simulation/worlds/runway_iris_aruco.sdf
+      require_file AVION_WORLD /workspace/avion-cargo/simulation/worlds/runway_iris_faruco.sdf
       ;;
     avion-autolander)
-      require_file AVION_AUTOLANDER_CONFIG /workspace/avion-cargo/simulation/config/autolanding_config.json
+      require_file AVION_AUTOLANDER_CONFIG /workspace/avion-cargo/simulation/config/autolanding_iris_config.json
       ;;
     avion-vtol) require_file AVION_VTOL_CONFIG ;;
     avion-payload) require_file AVION_PAYLOAD_CONFIG ;;

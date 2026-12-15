@@ -1,0 +1,6 @@
+meshes/paradise_field.obj -filter -diff -merge -text
+meshes/paradise_field.mtl -filter -diff -merge text
+meshes/terrain_collision.obj -filter -diff -merge -text
+meshes/buildings.obj -filter -diff -merge -text
+meshes/canopy.glb -filter -diff -merge -text
+meshes/surroundings.obj -filter -diff -merge -text

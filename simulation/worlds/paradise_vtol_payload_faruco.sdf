@@ -1,41 +1,28 @@
 <?xml version="1.0"?>
 <sdf version="1.9">
     <world name="iris_runway">
+        <!-- Early March climate near Paradise Field, Lakeland. The modal
+             easterly wind is expressed as a westward vector in ENU. -->
+        <atmosphere type="adiabatic">
+            <temperature>293.0</temperature>
+            <pressure>101325</pressure>
+            <temperature_gradient>-0.0065</temperature_gradient>
+        </atmosphere>
+        <wind>
+            <linear_velocity>-3.3 0 0</linear_velocity>
+        </wind>
         <plugin filename="gz-sim-wind-effects-system"
             name="gz::sim::systems::WindEffects">
-
-            <force_approximation_scaling_factor>1</force_approximation_scaling_factor>
-
+            <!-- LiftDrag already uses air-relative velocity. -->
+            <force_approximation_scaling_factor>0</force_approximation_scaling_factor>
             <horizontal>
                 <magnitude>
-                    <time_for_rise>5</time_for_rise>
-                    <sin>
-                        <amplitude_percent>0.3</amplitude_percent>
-                        <period>20</period>
-                    </sin>
-                    <noise type="gaussian">
-                        <mean>0</mean>
-                        <stddev>0.5</stddev>
-                    </noise>
+                    <time_for_rise>1</time_for_rise>
                 </magnitude>
                 <direction>
-                    <time_for_rise>5</time_for_rise>
-                    <sin>
-                        <amplitude>20</amplitude>
-                        <period>30</period>
-                    </sin>
-                    <noise type="gaussian">
-                        <mean>0</mean>
-                        <stddev>0.1</stddev>
-                    </noise>
+                    <time_for_rise>1</time_for_rise>
                 </direction>
             </horizontal>
-            <vertical>
-                <noise type="gaussian">
-                    <mean>0</mean>
-                    <stddev>0.1</stddev>
-                </noise>
-            </vertical>
         </plugin>
 
         <physics name="1ms" type="ignore">
@@ -63,17 +50,25 @@
         <plugin filename="gz-sim-navsat-system"
             name="gz::sim::systems::NavSat">
         </plugin>
+        <plugin filename="gz-sim-air-pressure-system"
+            name="gz::sim::systems::AirPressure">
+        </plugin>
+        <plugin filename="gz-sim-altimeter-system"
+            name="gz::sim::systems::Altimeter">
+        </plugin>
 
         <scene>
-            <ambient>1.0 1.0 1.0</ambient>
-            <background>0.8 0.8 0.8</background>
+            <ambient>0.46 0.50 0.55 1</ambient>
+            <background>0.64 0.74 0.83 1</background>
+            <grid>false</grid>
+            <shadows>true</shadows>
             <sky></sky>
         </scene>
 
         <spherical_coordinates>
-            <latitude_deg>-35.363262</latitude_deg>
-            <longitude_deg>149.165237</longitude_deg>
-            <elevation>584</elevation>
+            <latitude_deg>27.9776487</latitude_deg>
+            <longitude_deg>-82.0256148</longitude_deg>
+            <elevation>39.56</elevation>
             <heading_deg>0</heading_deg>
             <surface_model>EARTH_WGS84</surface_model>
         </spherical_coordinates>
@@ -81,27 +76,17 @@
         <light type="directional" name="sun">
             <cast_shadows>true</cast_shadows>
             <pose>0 0 10 0 0 0</pose>
-            <diffuse>0.8 0.8 0.8 1</diffuse>
-            <specular>0.8 0.8 0.8 1</specular>
+            <diffuse>0.98 0.93 0.85 1</diffuse>
+            <specular>0.18 0.17 0.15 1</specular>
             <attenuation>
                 <range>1000</range>
                 <constant>0.9</constant>
                 <linear>0.01</linear>
                 <quadratic>0.001</quadratic>
             </attenuation>
-            <direction>-0.5 0.1 -0.9</direction>
+            <!-- Oblique light from the west-northwest brings out the canopy and roofs. -->
+            <direction>0.75 -0.35 -0.56</direction>
         </light>
-
-        <model name="GPS">
-            <static>1</static>
-            <link name="link">
-                <sensor name="navsat_sensor" type="navsat">
-                    <always_on>1</always_on>
-                    <update_rate>1</update_rate>
-                </sensor>
-            </link>
-        </model>
-
 
         <include>
             <uri>model://paradise_field</uri>
@@ -111,24 +96,52 @@
         <include>
             <uri>model://vtol</uri>
             <name>vtol</name>
-            <pose>0 0 0.15 0 0 1.57079632679</pose>
+            <pose>0 0 0.15 0 0 0.0289550123</pose>
         </include>
 
         <include>
             <uri>model://payload</uri>
             <name>payload</name>
-            <pose>-45.8 60.8 0.1 0 0 0</pose>
+            <!-- The mock deposit leaves the parked payload clear of the precision marker. -->
+            <pose>61.272 48.718 0.1 0 0 0</pose>
         </include>
 
         <include>
             <uri>model://faruco_dlz</uri>
             <name>faruco_dlz</name>
-            <pose>-45 60 0 0 0 0</pose>
+            <pose>58.672 46.718 0 0 0 0</pose>
         </include>
+
+        <!-- Practice markings measured from the chosen start. The event crew
+             determines the official ground marks and DLZ placement. -->
+        <model name="advanced_practice_marks">
+            <static>true</static>
+            <pose>0 0 0.012 0 0 0.0289550123</pose>
+            <link name="runway_lines">
+                <visual name="start_0ft">
+                    <geometry><box><size>0.14 14.4 0.006</size></box></geometry>
+                    <material>
+                        <ambient>0.95 0.40 0.08 1</ambient>
+                        <diffuse>0.95 0.40 0.08 1</diffuse>
+                    </material>
+                    <cast_shadows>false</cast_shadows>
+                </visual>
+                <visual name="turn_boundary_400ft">
+                    <pose>121.92 0 0 0 0 0</pose>
+                    <geometry><box><size>0.14 14.4 0.006</size></box></geometry>
+                    <material>
+                        <ambient>0.78 0.06 0.10 1</ambient>
+                        <diffuse>0.78 0.06 0.10 1</diffuse>
+                    </material>
+                    <cast_shadows>false</cast_shadows>
+                </visual>
+            </link>
+        </model>
 
         <model name="infinite_ground_plane">
             <static>true</static>
-            <pose>0 0 -0.02 0 0 0</pose>
+            <!-- Fallback collision below the DEM for flights outside the tile. -->
+            <pose>0 0 -10 0 0 0</pose>
 
             <link name="link">
                 <collision name="collision">

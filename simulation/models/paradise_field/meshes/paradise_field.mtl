@@ -1,3 +1,22 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:9e11a7169f8095271e19b453e266d31c722c3dbba3f76537b0dce2a7d47edc12
-size 422
+newmtl orthophoto
+Ka 1.0 1.0 1.0
+Kd 1.0 1.0 1.0
+Ks 0.0 0.0 0.0
+illum 1
+map_Kd orthophoto.jpg
+
+newmtl ground
+Kd 0.5 0.5 0.5
+
+newmtl building_walls
+Ka 0.55 0.54 0.51
+Kd 0.69 0.67 0.63
+Ks 0.0 0.0 0.0
+illum 1
+
+newmtl surroundings
+Ka 1.0 1.0 1.0
+Kd 1.0 1.0 1.0
+Ks 0.0 0.0 0.0
+illum 1
+map_Kd surroundings.jpg
