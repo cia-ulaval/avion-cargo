@@ -48,7 +48,7 @@ et l'installation automatique du script nécessaire au centrage sur le marqueur 
 
 `poetry run run_vtol --config config/vtol.example.json` exécute la mission du Pi.
 Ajoutez `--gz-simulation` pour utiliser la caméra Gazebo ; le lanceur Docker `avion-vtol` le fait automatiquement.
-Les [deux profils de mission](docs/decisions-intervention.md) partagent le même moteur de décision.
+Les deux profils de mission partagent le même moteur de décision.
 Avec `mission.dlz_delivery`, le Pi coordonne aussi le transfert et la reprise de la mission sur la DLZ.
 
 ### Assistance à l’atterrissage par défaut
