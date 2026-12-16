@@ -1,0 +1,7 @@
+# SITL overlay for paradise_advanced_circuit_compact_vtol_bas.waypoints.
+# Load after gazebo_advanced.parm. The final descent remains at 0.25 m/s.
+TKOFF_THR_MAX        55
+TKOFF_ROTATE_SPD     13
+Q_WP_SPEED_UP      320
+Q_WP_SPD_DN        0.90
+Q_LAND_FINAL_ALT   3

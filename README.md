@@ -41,8 +41,10 @@ présente les objectifs, les livrables et les profils recherchés.
 Les commandes d’installation, d’exécution, de gestion des dépendances, de formatage et de tests sont regroupées dans
 **[Commandes pour développeurs](https://github.com/cia-ulaval/avion-cargo/wiki/Commandes-pour-developpeurs)**.
 
-Le [guide de simulation QuadPlane](simulation/README.md#tricopter-quadplane-avec-docker) décrit le lancement Docker
-et l'installation automatique du script nécessaire au centrage sur le marqueur en `QLOITER` et `QLAND`.
+Le [guide de simulation Gazebo](https://github.com/cia-ulaval/avion-cargo/wiki/Reference-de-simulation#essais-sans-gestion-de-mission-par-le-pi)
+décrit le lancement Docker, le centrage du QuadPlane sur le marqueur et les essais sur la piste de Paradise Field.
+Le wiki recense aussi les [sources et attributions](https://github.com/cia-ulaval/avion-cargo/wiki/Sources-de-la-simulation)
+et décrit la [génération du terrain de Paradise Field](https://github.com/cia-ulaval/avion-cargo/wiki/Terrain-de-Paradise-Field).
 
 ## Type de marqueur
 

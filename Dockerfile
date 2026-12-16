@@ -110,7 +110,7 @@ COPY simulation/versions/ardupilot_gazebo_plugin.version /tmp/versions/ardupilot
 RUN set -eux; \
     ARDUPILOT_GAZEBO_REF="$(cat /tmp/versions/ardupilot_gazebo_plugin.version)"; \
     test -n "${ARDUPILOT_GAZEBO_REF}"; \
-    git clone --filter=blob:none --no-checkout https://github.com/ArduPilot/ardupilot_gazebo.git /home/dev/ardupilot_gazebo; \
+    git clone --filter=blob:none --no-checkout https://github.com/bertrand-awz/ardupilot_gazebo.git /home/dev/ardupilot_gazebo; \
     git -C /home/dev/ardupilot_gazebo checkout --detach "${ARDUPILOT_GAZEBO_REF}"; \
     git -C /home/dev/ardupilot_gazebo submodule update --init --recursive; \
     cd /home/dev/ardupilot_gazebo; \
@@ -158,6 +158,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        python3-colcon-common-extensions python3-rosdep python3-vcstool \
     && rm -rf /var/lib/apt/lists/*
+
+COPY simulation/world_home.py /usr/local/lib/avion/world_home.py
 
 RUN <<'CREATE_LAUNCHERS'
 set -eu
@@ -236,6 +238,11 @@ fi
 if [[ -n "$PARAM_FILE" ]]; then
   args+=("--add-param-file=$PARAM_FILE")
 fi
+if [[ -n "${AVION_SITL_HOME_VEHICLE:-}" ]]; then
+  HOME_READER="${AVION_SITL_HOME_READER:-/usr/local/lib/avion/world_home.py}"
+  sitl_home="$(python3 "$HOME_READER" "${AVION_WORLD:?Set AVION_WORLD to the Gazebo world}" "$AVION_SITL_HOME_VEHICLE")"
+  args+=(--custom-location "$sitl_home")
+fi
 if [[ -n "${AVION_SITL_GCS_OUT:-}" ]]; then
   args+=(--out "$AVION_SITL_GCS_OUT")
 fi
@@ -280,7 +287,7 @@ source /opt/ros/jazzy/setup.bash
 set -u
 cd /workspace/avion-cargo
 
-CONFIG="${AVION_AUTOLANDER_CONFIG:-simulation/config/autolanding_config.json}"
+CONFIG="${AVION_AUTOLANDER_CONFIG:-simulation/config/autolanding_iris_config.json}"
 
 exec poetry run precision_landing "$CONFIG" --gz-simulation
 SCRIPT

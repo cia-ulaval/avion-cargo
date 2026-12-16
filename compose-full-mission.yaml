@@ -8,6 +8,7 @@ services:
       AVION_SITL_VEHICLE: ArduPlane
       AVION_SITL_FRAME: quadplane-tilttrivec
       AVION_SITL_MODEL: JSON
+      AVION_SITL_HOME_VEHICLE: vtol
       AVION_SITL_PARAM_FILE: /workspace/avion-cargo/simulation/config/gazebo_vtol.parm
       AVION_IMAGE_TOPIC: /world/iris_runway/model/vtol/link/main_frame/sensor/downward_camera/image
       AVION_VTOL_CONFIG: /workspace/avion-cargo/simulation/config/main_vtol_config.json

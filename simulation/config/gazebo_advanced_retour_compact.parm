@@ -1,0 +1,8 @@
+# SITL overlay for paradise_advanced_retour_compact.waypoints.
+TKOFF_THR_MAX     55
+TKOFF_ROTATE_SPD  13
+# At runway speed, keep the small Gazebo steering carrier centered.
+# The ArduPlane ground steering limit reaches zero at 1.9 m/s.
+STEER2SRV_DRTSPD  1
+STEER2SRV_DRTFCT 50
+STEER2SRV_DRTMIN  0

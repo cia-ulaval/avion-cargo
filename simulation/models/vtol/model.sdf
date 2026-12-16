@@ -18,13 +18,62 @@
                     <iyz>0</iyz>
                 </inertia>
             </inertial>
-            <collision name="main_frame_collision">
-                <pose>0 0 0 0 0 0</pose>
+            <!-- Keep CAD meshes for rendering. Compound primitives avoid dense
+                 mesh contacts and leave the tyres as the ground supports. -->
+            <collision name="fuselage_collision">
+                <pose>-0.015 0 0.015 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/main_frame.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.53 0.075 0.10</size>
+                    </box>
+                </geometry>
+            </collision>
+            <collision name="wing_collision">
+                <pose>-0.055 0 0.032 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>0.16 0.647 0.030</size>
+                    </box>
+                </geometry>
+            </collision>
+            <collision name="tail_boom_collision">
+                <pose>-0.260 0 0.033 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>0.205 0.037 0.054</size>
+                    </box>
+                </geometry>
+            </collision>
+            <collision name="tailplane_collision">
+                <pose>-0.352 0 0.070 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>0.060 0.280 0.065</size>
+                    </box>
+                </geometry>
+            </collision>
+            <collision name="fin_collision">
+                <pose>-0.004 0 0.092 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>0.150 0.012 0.117</size>
+                    </box>
+                </geometry>
+            </collision>
+            <collision name="left_rear_gear_collision">
+                <pose>-0.137 0.118 -0.050 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>0.025 0.030 0.110</size>
+                    </box>
+                </geometry>
+            </collision>
+            <collision name="right_rear_gear_collision">
+                <pose>-0.137 -0.118 -0.050 0 0 0</pose>
+                <geometry>
+                    <box>
+                        <size>0.025 0.030 0.110</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="main_frame_visual">
@@ -41,6 +90,25 @@
                 <always_on>true</always_on>
                 <update_rate>1000</update_rate>
                 <visualize>false</visualize>
+            </sensor>
+            <!-- Independent reference for comparing the SITL GNSS solution to the world. -->
+            <sensor name="gnss_reference" type="navsat">
+                <always_on>true</always_on>
+                <update_rate>5</update_rate>
+                <topic>/model/vtol/gnss</topic>
+                <navsat/>
+            </sensor>
+            <sensor name="pressure_reference" type="air_pressure">
+                <always_on>true</always_on>
+                <update_rate>25</update_rate>
+                <topic>/model/vtol/air_pressure</topic>
+                <air_pressure/>
+            </sensor>
+            <sensor name="altitude_reference" type="altimeter">
+                <always_on>true</always_on>
+                <update_rate>25</update_rate>
+                <topic>/model/vtol/altimeter</topic>
+                <altimeter/>
             </sensor>
             <sensor name="sonar" type="gpu_lidar">
                 <pose>-0.193178 0 0.0076394 0 1.57079632679 0</pose>
@@ -84,14 +152,6 @@
                         <far>15000</far>
                     </clip>
                     <horizontal_fov>0.9801124751</horizontal_fov>
-                    <distortion>
-                        <k1>0.17302056</k1>
-                        <k2>-0.64690950</k2>
-                        <k3>0.82928460</k3>
-                        <p1>-0.00210671</p1>
-                        <p2>0.00108887</p2>
-                        <center>0.49125875 0.49342793</center>
-                    </distortion>
                     <lens>
                         <intrinsics>
                             <fx>599.85709968</fx>
@@ -132,12 +192,11 @@
                 </inertia>
             </inertial>
             <collision name="left_tilt_mount_collision">
-                <pose>-0.0685426 -0.1409 -0.0511394 0 0 0</pose>
+                <pose>0.016 0 0.0003 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/left_tilt_mount.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.044 0.044 0.026</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="left_tilt_mount_visual">
@@ -165,12 +224,11 @@
                 </inertia>
             </inertial>
             <collision name="right_tilt_mount_collision">
-                <pose>-0.0685426 0.1409 -0.0511394 0 0 0</pose>
+                <pose>0.016 0 0.0003 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/right_tilt_mount.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.044 0.044 0.026</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="right_tilt_mount_visual">
@@ -198,12 +256,12 @@
                 </inertia>
             </inertial>
             <collision name="left_propeller_collision">
-                <pose>-0.105481 -0.140898 -0.0516861 0 0 0</pose>
+                <pose>0 0 0 0 1.57079632679 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/left_propeller.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <cylinder>
+                        <radius>0.060</radius>
+                        <length>0.010</length>
+                    </cylinder>
                 </geometry>
             </collision>
             <visual name="left_propeller_visual">
@@ -231,12 +289,12 @@
                 </inertia>
             </inertial>
             <collision name="right_propeller_collision">
-                <pose>-0.105481 0.140897 -0.0516861 0 0 0</pose>
+                <pose>0 0 0 0 1.57079632679 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/right_propeller.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <cylinder>
+                        <radius>0.060</radius>
+                        <length>0.010</length>
+                    </cylinder>
                 </geometry>
             </collision>
             <visual name="right_propeller_visual">
@@ -264,12 +322,12 @@
                 </inertia>
             </inertial>
             <collision name="back_propeller_collision">
-                <pose>0.19343 0 -0.0632816 0 0 0</pose>
+                <pose>0 0 0 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/back_propeller.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <cylinder>
+                        <radius>0.060</radius>
+                        <length>0.010</length>
+                    </cylinder>
                 </geometry>
             </collision>
             <visual name="back_propeller_visual">
@@ -297,12 +355,11 @@
                 </inertia>
             </inertial>
             <collision name="left_flap_collision">
-                <pose>0.0918776 -0.2095 -0.0320133 0 0 0</pose>
+                <pose>-0.020 0.001 -0.006 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/left_flap.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.046 0.130 0.020</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="left_flap_visual">
@@ -330,12 +387,11 @@
                 </inertia>
             </inertial>
             <collision name="right_flap_collision">
-                <pose>0.0918776 0.2095 -0.0320133 0 0 0</pose>
+                <pose>-0.020 -0.001 -0.007 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/right_flap.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.046 0.130 0.020</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="right_flap_visual">
@@ -363,12 +419,11 @@
                 </inertia>
             </inertial>
             <collision name="back_flap_collision">
-                <pose>0.361445 0 -0.0477911 0 0 0</pose>
+                <pose>-0.0095 -0.0003 0.005 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/back_flap.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.022 0.278 0.017</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="back_flap_visual">
@@ -396,12 +451,11 @@
                 </inertia>
             </inertial>
             <collision name="steer_frame_collision">
-                <pose>-0.155522 0 0.0718702 0 0 0</pose>
+                <pose>0 0 -0.001 0 0 0</pose>
                 <geometry>
-                    <mesh>
-                        <uri>meshes/steer_frame.obj</uri>
-                        <scale>0.1 0.1 0.1</scale>
-                    </mesh>
+                    <box>
+                        <size>0.009 0.140 0.082</size>
+                    </box>
                 </geometry>
             </collision>
             <visual name="steer_frame_visual">
@@ -642,6 +696,8 @@
                 </dynamics>
             </axis>
         </joint>
+        <!-- Low viscous damping at flight speeds. Small constant axle friction
+             represents the breakaway resistance of the passive tyres. -->
         <joint name="front_left_wheel_joint" type="revolute">
             <pose relative_to="steer_frame">0 0.0555 -0.032 0 0 0</pose>
             <parent>steer_frame</parent>
@@ -652,10 +708,11 @@
                     <lower>-1000000</lower>
                     <upper>1000000</upper>
                     <effort>10</effort>
-                    <velocity>100</velocity>
+                    <velocity>1000</velocity>
                 </limit>
                 <dynamics>
-                    <damping>0.001</damping>
+                    <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -669,10 +726,11 @@
                     <lower>-1000000</lower>
                     <upper>1000000</upper>
                     <effort>10</effort>
-                    <velocity>100</velocity>
+                    <velocity>1000</velocity>
                 </limit>
                 <dynamics>
-                    <damping>0.001</damping>
+                    <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -686,10 +744,11 @@
                     <lower>-1000000</lower>
                     <upper>1000000</upper>
                     <effort>10</effort>
-                    <velocity>100</velocity>
+                    <velocity>1000</velocity>
                 </limit>
                 <dynamics>
-                    <damping>0.001</damping>
+                    <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -703,10 +762,11 @@
                     <lower>-1000000</lower>
                     <upper>1000000</upper>
                     <effort>10</effort>
-                    <velocity>100</velocity>
+                    <velocity>1000</velocity>
                 </limit>
                 <dynamics>
-                    <damping>0.001</damping>
+                    <damping>0.00001</damping>
+                    <friction>0.001</friction>
                 </dynamics>
             </axis>
         </joint>
@@ -888,52 +948,34 @@
             <cmd_min>-10</cmd_min>
             <initial_position>0.0</initial_position>
         </plugin>
+        <!-- Rate-limited position servos avoid torque-PID chatter on the light
+             control surfaces. cmd_max is angular speed in this mode (rad/s). -->
         <plugin filename="gz-sim-joint-position-controller-system"
             name="gz::sim::systems::JointPositionController">
             <joint_name>front_steering_joint</joint_name>
-            <p_gain>10.0</p_gain>
-            <i_gain>0.0</i_gain>
-            <d_gain>1.0</d_gain>
-            <i_max>0.0</i_max>
-            <i_min>0.0</i_min>
-            <cmd_max>10</cmd_max>
-            <cmd_min>-10</cmd_min>
+            <use_velocity_commands>true</use_velocity_commands>
+            <cmd_max>2</cmd_max>
             <initial_position>0.0</initial_position>
         </plugin>
         <plugin filename="gz-sim-joint-position-controller-system"
             name="gz::sim::systems::JointPositionController">
             <joint_name>left_flap_joint</joint_name>
-            <p_gain>10.0</p_gain>
-            <i_gain>0.5</i_gain>
-            <d_gain>1.0</d_gain>
-            <i_max>0.2</i_max>
-            <i_min>-0.2</i_min>
-            <cmd_max>10</cmd_max>
-            <cmd_min>-10</cmd_min>
+            <use_velocity_commands>true</use_velocity_commands>
+            <cmd_max>3</cmd_max>
             <initial_position>0.0</initial_position>
         </plugin>
         <plugin filename="gz-sim-joint-position-controller-system"
             name="gz::sim::systems::JointPositionController">
             <joint_name>right_flap_joint</joint_name>
-            <p_gain>10.0</p_gain>
-            <i_gain>0.5</i_gain>
-            <d_gain>1.0</d_gain>
-            <i_max>0.2</i_max>
-            <i_min>-0.2</i_min>
-            <cmd_max>10</cmd_max>
-            <cmd_min>-10</cmd_min>
+            <use_velocity_commands>true</use_velocity_commands>
+            <cmd_max>3</cmd_max>
             <initial_position>0.0</initial_position>
         </plugin>
         <plugin filename="gz-sim-joint-position-controller-system"
             name="gz::sim::systems::JointPositionController">
             <joint_name>back_flap_joint</joint_name>
-            <p_gain>10.0</p_gain>
-            <i_gain>0.5</i_gain>
-            <d_gain>1.0</d_gain>
-            <i_max>0.2</i_max>
-            <i_min>-0.2</i_min>
-            <cmd_max>10</cmd_max>
-            <cmd_min>-10</cmd_min>
+            <use_velocity_commands>true</use_velocity_commands>
+            <cmd_max>3</cmd_max>
             <initial_position>0.0</initial_position>
         </plugin>
         <plugin filename="gz-sim-joint-state-publisher-system"
@@ -956,33 +998,40 @@
             <link_name>main_frame</link_name>
             <air_density>1.2041</air_density>
             <area>0.0889255</area>
-            <a0>0.035</a0>
+            <!-- Match the recorded trim point: CL=0.867 at alpha=-0.486 deg.
+                 With cla=4.2, a0=CL/cla-alpha=0.2149 rad. -->
+            <a0>0.2149</a0>
             <cla>4.2</cla>
             <cda>0.35</cda>
             <cma>0.0</cma>
-            <alpha_stall>0.28</alpha_stall>
+            <!-- alpha_stall includes a0: retain about 14 deg physical stall. -->
+            <alpha_stall>0.46</alpha_stall>
             <cla_stall>-1.2</cla_stall>
             <cda_stall>1.2</cda_stall>
             <cma_stall>0.0</cma_stall>
             <forward>1 0 0</forward>
             <upward>0 0 1</upward>
             <cp>-0.02 0.15 0.015</cp>
+            <control_joint_name>left_flap_joint</control_joint_name>
+            <control_joint_rad_to_cl>-1.0</control_joint_rad_to_cl>
         </plugin>
         <plugin filename="gz-sim-lift-drag-system" name="gz::sim::systems::LiftDrag">
             <link_name>main_frame</link_name>
             <air_density>1.2041</air_density>
             <area>0.0889255</area>
-            <a0>0.035</a0>
+            <a0>0.2149</a0>
             <cla>4.2</cla>
             <cda>0.35</cda>
             <cma>0.0</cma>
-            <alpha_stall>0.28</alpha_stall>
+            <alpha_stall>0.46</alpha_stall>
             <cla_stall>-1.2</cla_stall>
             <cda_stall>1.2</cda_stall>
             <cma_stall>0.0</cma_stall>
             <forward>1 0 0</forward>
             <upward>0 0 1</upward>
             <cp>-0.02 -0.15 0.015</cp>
+            <control_joint_name>right_flap_joint</control_joint_name>
+            <control_joint_rad_to_cl>-1.0</control_joint_rad_to_cl>
         </plugin>
         <plugin filename="gz-sim-lift-drag-system" name="gz::sim::systems::LiftDrag">
             <link_name>main_frame</link_name>
@@ -1016,42 +1065,11 @@
             <upward>0 1 0</upward>
             <cp>-0.22 0 0.025</cp>
         </plugin>
+        <!-- Apply elevator camber to the whole horizontal tail. -->
         <plugin filename="gz-sim-lift-drag-system" name="gz::sim::systems::LiftDrag">
-            <link_name>left_flap</link_name>
+            <link_name>main_frame</link_name>
             <air_density>1.2041</air_density>
-            <area>0.006</area>
-            <a0>0.0</a0>
-            <cla>3.5</cla>
-            <cda>0.35</cda>
-            <cma>0.0</cma>
-            <alpha_stall>0.35</alpha_stall>
-            <cla_stall>-1.2</cla_stall>
-            <cda_stall>1.2</cda_stall>
-            <cma_stall>0.0</cma_stall>
-            <forward>1 0 0</forward>
-            <upward>0 0 1</upward>
-            <cp>-0.012 0 0</cp>
-        </plugin>
-        <plugin filename="gz-sim-lift-drag-system" name="gz::sim::systems::LiftDrag">
-            <link_name>right_flap</link_name>
-            <air_density>1.2041</air_density>
-            <area>0.006</area>
-            <a0>0.0</a0>
-            <cla>3.5</cla>
-            <cda>0.35</cda>
-            <cma>0.0</cma>
-            <alpha_stall>0.35</alpha_stall>
-            <cla_stall>-1.2</cla_stall>
-            <cda_stall>1.2</cda_stall>
-            <cma_stall>0.0</cma_stall>
-            <forward>1 0 0</forward>
-            <upward>0 0 1</upward>
-            <cp>-0.012 0 0</cp>
-        </plugin>
-        <plugin filename="gz-sim-lift-drag-system" name="gz::sim::systems::LiftDrag">
-            <link_name>back_flap</link_name>
-            <air_density>1.2041</air_density>
-            <area>0.008</area>
+            <area>0.0168</area>
             <a0>0.0</a0>
             <cla>3.8</cla>
             <cda>0.35</cda>
@@ -1062,7 +1080,9 @@
             <cma_stall>0.0</cma_stall>
             <forward>1 0 0</forward>
             <upward>0 0 1</upward>
-            <cp>-0.015 0 0</cp>
+            <cp>-0.36 0 0.052</cp>
+            <control_joint_name>back_flap_joint</control_joint_name>
+            <control_joint_rad_to_cl>-3.8</control_joint_rad_to_cl>
         </plugin>
         <plugin filename="gz-sim-thruster-system" name="gz::sim::systems::Thruster">
             <namespace>vtol</namespace>
@@ -1106,6 +1126,7 @@
             <have_32_channels>0</have_32_channels>
             <modelXYZToAirplaneXForwardZDown degrees="true">0 0 0 180 0 0</modelXYZToAirplaneXForwardZDown>
             <gazeboXYZToNED degrees="true">0 0 0 180 0 90</gazeboXYZToNED>
+            <simulate_pitot>true</simulate_pitot>
             <imuName>main_frame::imu_sensor</imuName>
             <sensor>
                 <type>range</type>
