@@ -41,9 +41,12 @@ présente les objectifs, les livrables et les profils recherchés.
 Les commandes d’installation, d’exécution, de gestion des dépendances, de formatage et de tests sont regroupées dans
 **[Commandes pour développeurs](https://github.com/cia-ulaval/avion-cargo/wiki/Commandes-pour-developpeurs)**.
 
-Le [guide des scénarios de simulation](simulation/SCENARIOS.md) fournit les commandes Docker et MAVProxy
-pour Iris, le QuadPlane et les cinq plans de Paradise Field. La [référence de simulation](simulation/README.md)
+Le [guide des scénarios de simulation](https://github.com/cia-ulaval/avion-cargo/wiki/Scenarios-de-simulation)
+fournit les commandes Docker et MAVProxy pour Iris, le QuadPlane et les cinq plans de Paradise Field.
+La [référence de simulation](https://github.com/cia-ulaval/avion-cargo/wiki/Reference-de-simulation)
 explique le centrage en `QLOITER` et `QLAND`, les paramètres de vol et les résultats du banc.
+Le wiki recense aussi les [sources et attributions](https://github.com/cia-ulaval/avion-cargo/wiki/Sources-de-la-simulation)
+et décrit la [génération du terrain de Paradise Field](https://github.com/cia-ulaval/avion-cargo/wiki/Terrain-de-Paradise-Field).
 
 ## Mission du Raspberry Pi
 

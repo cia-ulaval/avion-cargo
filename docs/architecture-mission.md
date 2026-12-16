@@ -238,5 +238,5 @@ de cet écart avant de conclure sur la fiabilité de l’ensemble.
   partage la connexion de télémétrie. L’[interpréteur](../src/vtol/application/mission/interpretation.py)
   ne connaît que les étapes du plan. L’[adaptateur ArduPlane](../src/vtol/infrastructure/flight/ardupilot.py)
   traduit les observations et exécute les actions de vol.
-- Le [banc Gazebo](../simulation/README.md#comparer-les-circuits-advanced)
+- Le [banc Gazebo](https://github.com/cia-ulaval/avion-cargo/wiki/Reference-de-simulation#comparer-les-circuits-advanced)
   conserve les traces de vol et utilise un journal temporaire par essai.

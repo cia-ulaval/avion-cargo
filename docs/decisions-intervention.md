@@ -126,7 +126,7 @@ passage en stationnaire de précision.
 
 ### Relecture de quatre trajectoires Gazebo
 
-La relecture de quatre [traces de simulation](../simulation/README.md#comparer-les-circuits-advanced)
+La relecture de quatre [traces de simulation](https://github.com/cia-ulaval/avion-cargo/wiki/Reference-de-simulation#comparer-les-circuits-advanced)
 locales estime combien de fois la caméra aurait été ouverte entre l’envol et
 le premier posé sur la DLZ, en utilisant uniquement la distance.
 La distance horizontale est calculée dans le repère de la piste à partir
@@ -151,7 +151,7 @@ la première image exploitable et rejouer les essais avec des erreurs de positio
 ## Reconnaître le stationnaire de mission
 
 Le stationnaire prévu sur la DLZ est réservé à une intervention. Dans les
-[profils Advanced](../simulation/README.md#mission-advanced-avec-arrêt-sur-la-dlz),
+[profils Advanced](https://github.com/cia-ulaval/avion-cargo/wiki/Reference-de-simulation#mission-advanced-avec-arrêt-sur-la-dlz),
 le FC rejoint un `Loiter Unlimited` en `AUTO`. C’est ensuite le
 [Pi qui demande le stationnaire de précision](../src/vtol/infrastructure/flight/ardupilot.py).
 Attendre `QLOITER` pour reconnaître l’intervention créerait une dépendance
