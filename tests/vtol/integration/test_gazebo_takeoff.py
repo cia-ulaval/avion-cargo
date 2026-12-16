@@ -1,5 +1,6 @@
 """Opt-in real Gazebo/ArduPlane tests; no simulator or UART shared with the UI."""
 
+import asyncio
 import json
 import math
 import os
@@ -9,11 +10,28 @@ import socket
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
 from pymavlink import mavutil, mavwp
+from pymavlink.rotmat import Matrix3, Vector3
+
+from shared.contracts.messages import CommandReceipt, ParkingCompleted
+from simulation.gazebo_dlz import DlzCenter
+from vtol.application.mission.context import MissionContext, PayloadObservation
+from vtol.application.mission.decisions import MissionProgressStatus
+from vtol.application.mission.interpretation import MissionInterpreter
+from vtol.application.mission.services import MissionServices
+from vtol.composition import build_mission_orchestrator
+from vtol.domain.mission.intervention import Phase, TransferStatus
+from vtol.domain.models import Pose3D
+from vtol.domain.tracking import TargetMeasurement
+from vtol.infrastructure.communication.mavlink.drone_mavlink_serial_connector import DroneMavlinkSerialConnector
+from vtol.infrastructure.communication.mavlink.mavlink_connection_params import MavlinkConnectionParams
+from vtol.infrastructure.persistence.intervention_repository import SQLiteInterventionRepository
+from vtol.infrastructure.persistence.vtol_application_configuration import VtolApplicationConfiguration
 
 pytestmark = pytest.mark.skipif(os.environ.get("GAZEBO_SITL_TESTS") != "1", reason="Opt-in Gazebo/ArduPlane test")
 ROOT = Path(__file__).resolve().parents[3]
@@ -485,6 +503,281 @@ def test_gazebo_fixed_wing_runway_landing(tmp_path):
     finally:
         simulation.close()
     assert "hash table bucket overflow" not in (tmp_path / "gazebo.log").read_text(errors="replace")
+
+
+@pytest.mark.parametrize("confirm_deposit", [True, False], ids=["confirmed", "timeout"])
+def test_gazebo_advanced_lands_at_dlz_and_returns_to_runway(tmp_path, confirm_deposit):
+    render_camera = os.environ.get("GAZEBO_ADVANCED_CAMERA") == "1"
+    simulation = Simulation(tmp_path, render_camera=render_camera)
+    runner = asyncio.Runner()
+    drone = DroneMavlinkSerialConnector(
+        MavlinkConnectionParams(f"tcp:127.0.0.1:{simulation.port + 2}", timeout=10, read_mission_plan=True)
+    )
+    orchestrator = None
+    try:
+        configs = ROOT / "simulation/config"
+        parameters = "\n".join(
+            (configs / name).read_text() for name in ("gazebo_fixed_wing_landing.parm", "gazebo_advanced.parm")
+        )
+        if profile := os.environ.get("GAZEBO_ADVANCED_PARAMETERS"):
+            parameters += "\n" + Path(profile).read_text()
+        simulation.start(parameters + "\nSERIAL1_PROTOCOL 2\n")
+        reference_path = ROOT / "simulation/missions/paradise_advanced.waypoints"
+        mission_path = Path(os.environ.get("GAZEBO_ADVANCED_MISSION", reference_path)).resolve()
+        mission = simulation.load_mission(mission_path)
+        dlz_landing = next(
+            item.seq for item in mission.wpoints if item.command == mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM
+        )
+        dlz_takeoff = next(
+            item.seq for item in mission.wpoints if item.command == mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF
+        )
+        application = VtolApplicationConfiguration.from_file(configs / "main_vtol_config.json")
+        config = application.mission
+        payload_config = json.loads((configs / "main_payload_config.json").read_text())
+        confirmation_delay = payload_config["simulated_undock_confirmation_s"]
+        world = ET.parse(WORLD).getroot().find("world")
+        dlz = DlzCenter.from_world(world)
+        marker_length = application.autolanding.targeted_marker.length
+
+        class LandingTarget:
+            async def start(self):
+                pass
+
+            async def step(self, status, *, allowed):
+                relative = Vector3(*dlz.relative_ned(simulation.pose))
+                if not 0.4 < relative.z < 15:
+                    return
+                attitude = simulation.latest["ATTITUDE"]
+                rotation = Matrix3()
+                rotation.from_euler(attitude.roll, attitude.pitch, attitude.yaw)
+                target = rotation.transposed() * relative
+                if target.z > 0 and allowed():
+                    position = Pose3D(target.x, target.y, target.z)
+                    drone.send_landing_target(position, (marker_length, marker_length))
+                    return TargetMeasurement(position, last_tick)
+                return None
+
+            async def stop(self):
+                pass
+
+        class PayloadLink:
+            payload_id = config.dlz_delivery.payload_id
+            completion = None
+            pending = None
+
+            async def request_undock(self, target, *, command_id):
+                if not confirm_deposit:
+                    # A dead link must not suspend the flight controller's 45 s deadline.
+                    await asyncio.Future()
+                receipt = CommandReceipt(command_id, accepted=True)
+                self.pending = ParkingCompleted(receipt.command_id, target)
+                self.requested_at_s = simulation.pose["sim_time_s"]
+                simulation.record_event("Payload deposit requested")
+                return receipt
+
+            def observe_completion(self, now):
+                if self.pending is None:
+                    return (self.completion,) if self.completion else ()
+                if simulation.pose["sim_time_s"] >= self.requested_at_s + confirmation_delay:
+                    self.completion = PayloadObservation(config.dlz_delivery.payload_id, self.pending, now)
+                    self.pending = None
+                    simulation.record_event("Payload deposit acknowledged")
+                return (self.completion,) if self.completion else ()
+
+        payload = PayloadLink()
+
+        def observe():
+            status = drone.get_status()
+            now = time.monotonic()
+            return MissionContext(
+                drone_status=status,
+                mission_execution_status=drone.get_mission_execution_status(),
+                payload_observations=payload.observe_completion(now),
+                captured_monotonic_s=now,
+            )
+
+        landing = LandingTarget()
+        if render_camera:
+            from vtol.application.autolanding.mission_landing import MissionPrecisionLanding
+            from vtol.composition import build_landing_service
+
+            autolanding = application.autolanding
+            topic = autolanding.camera_config.simulation_topic_name
+            bridge = tmp_path / "camera-bridge.json"
+            bridge_mapping = dict(
+                ros_topic_name=topic,
+                gz_topic_name=topic,
+                ros_type_name="sensor_msgs/msg/Image",
+                gz_type_name="gz.msgs.Image",
+                direction="GZ_TO_ROS",
+                lazy=True,
+            )
+            bridge.write_text(json.dumps([bridge_mapping]))
+            simulation.launch(
+                ["ros2", "run", "ros_gz_bridge", "parameter_bridge", "--ros-args", "-p", f"config_file:={bridge}"],
+                "camera-bridge",
+            )
+            streaming = replace(autolanding.streaming_config, port=18800 + simulation.instance)
+            autolanding = replace(autolanding, streaming_config=streaming)
+            landing = MissionPrecisionLanding(
+                lambda: build_landing_service(autolanding, use_simulated_cam=True, drone=drone)
+            )
+        drone.connect()
+        if render_camera:
+            # Headless software rendering can advance SITL below real time.
+            drone.status.heartbeat_timeout_s = 8.0
+        journal = SQLiteInterventionRepository(tmp_path / "interventions.sqlite3")
+        orchestrator = build_mission_orchestrator(
+            observe,
+            MissionServices(landing, drone, config, payload),
+            repository=journal,
+            vision_period_s=1 / max(1, application.autolanding.camera_config.fps) if render_camera else None,
+        )
+        last_tick = 0.0
+        touchdown = None
+
+        def tick():
+            nonlocal last_tick, touchdown
+            now = time.monotonic()
+            if now - last_tick >= 0.05:
+                last_tick = now
+                progress = runner.run(orchestrator.step())
+                assert progress.status is not MissionProgressStatus.FAILED, progress.description
+                if touchdown is None and orchestrator.current_state_name == "payload_transfer":
+                    touchdown = now
+
+        simulation.companion_tick = tick
+
+        simulation.mode("FBWA")
+        simulation.command(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
+        simulation.until(lambda: simulation.latest["HEARTBEAT"].base_mode & 128, 10, "initial arming")
+        simulation.phase = "outbound"
+        simulation.mode("AUTO")
+        simulation.connection.mav.mission_set_current_send(1, 1, 1)
+        simulation.until(
+            lambda: (
+                simulation.latest.get("MISSION_CURRENT") is not None
+                and simulation.latest["MISSION_CURRENT"].seq == dlz_landing
+            ),
+            240,
+            "arrival at the VTOL landing item",
+            flight=True,
+        )
+        downloaded = drone.get_mission_execution_status().plan
+        assert downloaded is not None, "companion did not receive the active flight plan"
+        delivery = config.dlz_delivery
+        interpreter = MissionInterpreter(delivery.latitude_deg, delivery.longitude_deg, delivery.plan_tolerance_m)
+        route = interpreter.resolve(downloaded)
+        assert route is not None and (route.hold, route.departure) == (dlz_landing, dlz_takeoff)
+        arc_items = set(range(3, dlz_landing - 2))
+        arc_entry = mission.wp(2)
+        latitude, longitude, _, _ = map(float, simulation.home.split(","))
+        entry_east = math.radians(arc_entry.y - longitude) * 6371000 * math.cos(math.radians(latitude))
+        entry_north = math.radians(arc_entry.x - latitude) * 6371000
+        heading = math.atan2(entry_north, entry_east)
+        radius = 114
+        center_east = entry_east - radius * math.sin(heading)
+        center_north = entry_north + radius * math.cos(heading)
+        arc_samples = [
+            row
+            for row in simulation.trace
+            if row["telemetry"].get("MISSION_CURRENT", {}).get("seq") in arc_items and row["pose"]
+        ]
+        arc = [(row["pose"]["x"] - center_east, row["pose"]["y"] - center_north) for row in arc_samples]
+        assert arc_samples
+        if mission_path == reference_path:
+            assert {row["telemetry"]["MISSION_CURRENT"]["seq"] for row in arc_samples} == arc_items
+            radial_error = max(abs(math.hypot(*point) - radius) for point in arc)
+            assert radial_error < 20, f"Aircraft departed the arc by {radial_error:.1f} m"
+            sweep = sum(
+                math.remainder(math.atan2(b[1], b[0]) - math.atan2(a[1], a[0]), math.tau) for a, b in zip(arc, arc[1:])
+            )
+            assert 215 < math.degrees(sweep) < 265, f"Unexpected arc sweep: {math.degrees(sweep):.1f}°"
+        # Check the speed and bank envelope from gazebo_vtol.parm.
+        airspeeds = [row["telemetry"]["VFR_HUD"]["airspeed"] for row in arc_samples]
+        assert min(airspeeds) > 11 and max(airspeeds) < 25
+        assert max(abs(row["pose"]["roll"]) for row in arc_samples) < math.radians(45)
+        simulation.phase = "dlz_landing"
+        # The companion owns the neutral throttle during its precision loiter.
+        simulation.rc[2] = 65535
+        simulation.rc[6] = 65535
+        simulation.until(
+            lambda: not simulation.latest["HEARTBEAT"].base_mode & 128 and simulation.pose["z"] < 0.3,
+            150,
+            "disarmed at the DLZ",
+            flight=True,
+        )
+        assert simulation.latest["HEARTBEAT"].custom_mode == simulation.connection.mode_mapping()["QLAND"]
+        assert any("PLND: PrecLoiter enabled" in message for message in simulation.messages)
+        assert any("PLND: Target Acquired" in message for message in simulation.messages)
+        qloiter = simulation.connection.mode_mapping()["QLOITER"]
+        qland = simulation.connection.mode_mapping()["QLAND"]
+        initial_descent = next(
+            i
+            for i, row in enumerate(simulation.trace)
+            if row["telemetry"].get("HEARTBEAT", {}).get("custom_mode") == qland
+        )
+        hover_altitudes = [
+            row["pose"]["z"]
+            for row in simulation.trace[:initial_descent]
+            if row["phase"] == "dlz_landing" and row["telemetry"]["HEARTBEAT"]["custom_mode"] == qloiter
+        ]
+        hover_height = mission.wp(dlz_landing).z
+        assert hover_altitudes and all(abs(height - hover_height) < 1.2 for height in hover_altitudes)
+        assert math.hypot(simulation.pose["x"] - dlz.east, simulation.pose["y"] - dlz.north) < 1.0
+        assert touchdown is not None
+        simulation.phase = "payload_stop"
+        simulation.until(
+            lambda: simulation.latest["HEARTBEAT"].custom_mode == simulation.connection.mode_mapping()["AUTO"]
+            and simulation.latest["HEARTBEAT"].base_mode & 128
+            and simulation.latest["MISSION_CURRENT"].seq == dlz_takeoff,
+            config.dlz_delivery.ground_timeout_s + 15,
+            "companion restarts VTOL takeoff after the deposit decision",
+            flight=True,
+        )
+        if confirm_deposit:
+            assert payload.completion is not None
+            assert (
+                payload.completion.received_monotonic_s
+                <= time.monotonic()
+                < touchdown + config.dlz_delivery.ground_timeout_s
+            )
+        else:
+            assert (
+                config.dlz_delivery.ground_timeout_s
+                <= time.monotonic() - touchdown
+                < config.dlz_delivery.ground_timeout_s + 8
+            )
+        simulation.phase = "return"
+        simulation.until(
+            lambda: simulation.latest["MISSION_CURRENT"].seq == mission.count() - 1,
+            260,
+            "return to the conventional runway landing item",
+            flight=True,
+        )
+        simulation.phase = "runway_landing"
+        simulation.until(lambda: simulation.pose["z"] < 0.18, 180, "runway touchdown", flight=True)
+        simulation.phase = "rollout"
+        simulation.until(
+            lambda: (
+                not simulation.latest["HEARTBEAT"].base_mode & 128 and simulation.latest["VFR_HUD"].groundspeed < 0.1
+            ),
+            220,
+            "stopped and disarmed on the runway",
+            flight=True,
+        )
+        simulation.hold(3)
+        assert simulation.pose["z"] < 0.3
+        assert_runway_rollout(simulation)
+        visit = journal.latest()
+        assert visit is not None and visit.phase is Phase.COMPLETED and visit.command_id
+        assert visit.transfer is (TransferStatus.CONFIRMED if confirm_deposit else TransferStatus.TIMED_OUT)
+    finally:
+        if orchestrator is not None:
+            runner.run(orchestrator.close())
+        runner.close()
+        drone.close()
+        simulation.close()
 
 
 def test_gazebo_servos_follow_position_commands(tmp_path):

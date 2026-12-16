@@ -4,3 +4,6 @@
 *.mtl filter=lfs diff=lfs merge=lfs -text linguist-generated=true
 *.dae filter=lfs diff=lfs merge=lfs -text linguist-generated=true
 *.png filter=lfs diff=lfs merge=lfs -text
+
+assets/img/*.png -filter -diff -merge -text
+src/vtol/assets/static/images/*.png -filter -diff -merge -text

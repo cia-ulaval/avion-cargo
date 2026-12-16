@@ -46,6 +46,25 @@ def test_payload_peer_sends_commands_and_decodes_status_response() -> None:
     asyncio.run(scenario())
 
 
+def test_payload_peer_preserves_the_reserved_command_id_in_both_directions() -> None:
+    async def scenario():
+        node = FakeNode()
+        router = D3kbleMessageRouter(node)
+        peer = D3kblePayloadPeer(node, router, payload_id="payload-7", peer_id=27)
+        try:
+            parked = await peer.request_undock(Position(0, 0, 0), command_id="deposit")
+            docked = await peer.request_dock(command_id="recovery")
+            assert [parked.command_id, docked.command_id] == ["deposit", "recovery"]
+            assert [decode_message(frame)[1]["command_id"] for _, frame in node.comms.requests] == [
+                "deposit",
+                "recovery",
+            ]
+        finally:
+            peer.close()
+
+    asyncio.run(scenario())
+
+
 def test_payload_peer_receives_reports_from_only_its_assigned_peer() -> None:
     async def scenario():
         node = FakeNode()

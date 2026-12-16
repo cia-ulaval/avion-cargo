@@ -1,9 +1,11 @@
 import asyncio
 
 from payload.application.runtime import PayloadApplicationRuntime
+from payload.infrastructure.simulated_transfers import SimulatedTransfers
 from shared.contracts.geometry import Position
 from shared.contracts.messages import (
     DockRequest,
+    ParkingCompleted,
     PayloadStatusRequested,
     UndockRequest,
 )
@@ -52,5 +54,47 @@ def test_status_query_reports_unknown_instead_of_managing_payload_state() -> Non
         assert report.state == PayloadState(PayloadStatus.UNKNOWN, DockingLatchState.UNKNOWN)
         assert report.position is None
         assert report.sequence == 0
+
+    asyncio.run(scenario())
+
+
+def test_simulated_undock_acknowledges_then_reports_completion(tmp_path) -> None:
+    async def scenario():
+        target = Position(0, 0, 0)
+        stop = asyncio.Event()
+        acknowledged = asyncio.Event()
+        completed = asyncio.Event()
+        events = []
+
+        class SimulatedPlanePeer(FakePlanePeer):
+            async def events(self):
+                yield UndockRequest("deposit", target)
+                await stop.wait()
+
+            async def acknowledge_command(self, receipt):
+                await super().acknowledge_command(receipt)
+                acknowledged.set()
+
+            async def report_operation_event(self, event):
+                events.append(event)
+                completed.set()
+
+        class QuietDistanceSensor:
+            async def events(self):
+                yield await asyncio.Future()
+
+        plane = SimulatedPlanePeer()
+        transfers = SimulatedTransfers(tmp_path / "commands.db", "payload", undock_s=0.05, dock_s=None)
+        runtime = PayloadApplicationRuntime(plane, QuietDistanceSensor(), transfers=transfers)
+        task = asyncio.create_task(runtime.run(stop))
+        try:
+            await asyncio.wait_for(acknowledged.wait(), timeout=1)
+            assert plane.receipts[0].accepted
+            assert not events
+            await asyncio.wait_for(completed.wait(), timeout=1)
+            assert events == [ParkingCompleted("deposit", target)]
+        finally:
+            stop.set()
+            await task
 
     asyncio.run(scenario())

@@ -22,11 +22,11 @@ class PayloadPeer(Protocol):
         """Yield position, state, and operation-result reports from this payload."""
         ...
 
-    async def request_undock(self, target_position: Position) -> CommandReceipt:
+    async def request_undock(self, target_position: Position, *, command_id: str | None = None) -> CommandReceipt:
         """Ask the payload to undock and park at a plane-local target position."""
         ...
 
-    async def request_dock(self) -> CommandReceipt:
+    async def request_dock(self, *, command_id: str | None = None) -> CommandReceipt:
         """Ask the payload to dock to the plane."""
         ...
 

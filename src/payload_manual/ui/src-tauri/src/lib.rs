@@ -1,7 +1,7 @@
 mod d3k_protocol;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use serialport::{SerialPort, SerialPortInfo};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -160,7 +160,8 @@ fn handle_events(
                         continue;
                     }
                     Err(error) => {
-                        state.last_error = Some(format!("Invalid d3kble application envelope: {error}"));
+                        state.last_error =
+                            Some(format!("Invalid d3kble application envelope: {error}"));
                         emit_status(app, state);
                         continue;
                     }
@@ -172,14 +173,18 @@ fn handle_events(
                     continue;
                 }
                 if !matches!(envelope.kind.as_str(), "message" | "request" | "response") {
-                    state.last_error = Some(format!("Unsupported d3kble message kind: {}", envelope.kind));
+                    state.last_error = Some(format!(
+                        "Unsupported d3kble message kind: {}",
+                        envelope.kind
+                    ));
                     emit_status(app, state);
                     continue;
                 }
                 match send_comms_ack(state, peer_id, &envelope.id) {
                     Ok(ack_events) => queue.extend(ack_events),
                     Err(error) => {
-                        state.last_error = Some(format!("Could not acknowledge payload message: {error}"));
+                        state.last_error =
+                            Some(format!("Could not acknowledge payload message: {error}"));
                         emit_status(app, state);
                     }
                 }
@@ -262,7 +267,9 @@ async fn connect_controller(
         return Err("Payload peer ID must be in 1..65534".into());
     }
     if ![115_200, 460_800].contains(&baud_rate) {
-        return Err("Serial speed must be 115200 (USB CDC) or 460800 (UART / simulator PTY)".into());
+        return Err(
+            "Serial speed must be 115200 (USB CDC) or 460800 (UART / simulator PTY)".into(),
+        );
     }
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -303,7 +310,9 @@ async fn connect_controller(
                 ));
             }
             if info.payload[12] != 1 || info.payload[13] & 0x02 == 0 {
-                return Err("Controller D3K firmware does not advertise BLE HUB/Central support".into());
+                return Err(
+                    "Controller D3K firmware does not advertise BLE HUB/Central support".into(),
+                );
             }
             let controller_id = u16::from_le_bytes([info.payload[4], info.payload[5]]);
             if controller_id == payload_peer_id {
@@ -437,7 +446,9 @@ fn send_control_inner(
         }
 
         let result = match state.port.as_mut() {
-            Some(port) => d3k_protocol::send_message(port, (sequence & 0xffff) as u16, peer_id, &bytes),
+            Some(port) => {
+                d3k_protocol::send_message(port, (sequence & 0xffff) as u16, peer_id, &bytes)
+            }
             None => return Err("Controller disconnected".into()),
         };
         match result {
