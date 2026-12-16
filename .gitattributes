@@ -1,12 +1,6 @@
-*.obj filter=lfs diff=lfs merge=lfs -text
-*.glb filter=lfs diff=lfs merge=lfs -text
+*.obj filter=lfs diff=lfs merge=lfs -text linguist-generated=true
+*.glb filter=lfs diff=lfs merge=lfs -text linguist-generated=true
 *.jpg filter=lfs diff=lfs merge=lfs -text
-*.mtl filter=lfs diff=lfs merge=lfs -text
-*.dae filter=lfs diff=lfs merge=lfs -text
+*.mtl filter=lfs diff=lfs merge=lfs -text linguist-generated=true
+*.dae filter=lfs diff=lfs merge=lfs -text linguist-generated=true
 *.png filter=lfs diff=lfs merge=lfs -text
-
-# Keep generated 3D assets collapsed in GitHub reviews.
-*.obj linguist-generated=true
-*.mtl linguist-generated=true
-*.dae linguist-generated=true
-*.glb linguist-generated=true
