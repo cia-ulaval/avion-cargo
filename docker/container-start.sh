@@ -4,7 +4,7 @@ set -Eeuo pipefail
 set +u
 source /opt/ros/jazzy/setup.bash
 set -u
-/usr/local/bin/prepare-workspace.sh
+/workspace/avion-cargo/docker/prepare-workspace.sh
 
 /usr/local/bin/avion-web-proxy & WEB_PROXY_PID=$!
 

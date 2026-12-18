@@ -1,0 +1,10 @@
+{
+  "name": "avion-cargo-src",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "shared/ui",
+    "payload_manual/ui",
+    "payload_manual_trilateration/ui"
+  ]
+}
