@@ -1,0 +1,15 @@
+# Simulation-only overlay for the Paradise fixed-wing landing missions.
+# Load on the ground, after gazebo_vtol.parm. Restore Q_ASSIST_SPEED=15
+# before returning to the standard assisted QuadPlane scenario.
+Q_OPTIONS            1030
+Q_ASSIST_SPEED       -1
+# The mission contains DO_LAND_START; keep its normal arming check satisfied.
+RTL_AUTOLAND         2
+# Explicitly restore these settings: SITL keeps values edited in QGC across
+# restarts, and --add-param-file only supplies defaults for unset parameters.
+AIRSPEED_CRUISE      15
+# Keep approach waypoint acceptance smaller than the spacing between legs.
+WP_RADIUS            30
+# Approach above the configured 11 m/s stall speed, then flare nose-up.
+TECS_LAND_ARSPD      12
+LAND_PITCH_DEG       3

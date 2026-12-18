@@ -4,17 +4,17 @@
       "id": 0,
       "use_picamera": false,
       "fps": 25,
-      "calibration_filepath": "../calibration/pi_camera_calibration.yaml",
+      "calibration_filepath": "../calibration/gazebo_vtol_camera.yaml",
+      "mount": {"translation_m": [0.214822, 0, 0.0337606]},
       "gz_simulation": {
         "topic_name": "/world/iris_runway/model/vtol/link/main_frame/sensor/downward_camera/image"
       }
     },
     "vision": {
       "targeted_marker": {
-        "length": 0.896,
-        "id": 29,
-        "aruco_dictionary": 16,
-        "type": "aruco"
+        "length": 1.7801333333,
+        "fractal_type": "FRACTAL_5L_6",
+        "type": "faruco"
       }
     },
     "streaming": {

@@ -72,6 +72,11 @@ fi
 if [[ -n "$PARAM_FILE" ]]; then
   args+=("--add-param-file=$PARAM_FILE")
 fi
+if [[ -n "${AVION_SITL_HOME_VEHICLE:-}" ]]; then
+  HOME_READER="${AVION_SITL_HOME_READER:-/usr/local/lib/avion/world_home.py}"
+  sitl_home="$(python3 "$HOME_READER" "${AVION_WORLD:?Set AVION_WORLD to the Gazebo world}" "$AVION_SITL_HOME_VEHICLE")"
+  args+=(--custom-location "$sitl_home")
+fi
 if [[ -n "${AVION_SITL_GCS_OUT:-}" ]]; then
   args+=(--out "$AVION_SITL_GCS_OUT")
 fi

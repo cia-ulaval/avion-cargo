@@ -110,7 +110,7 @@ COPY simulation/versions/ardupilot_gazebo_plugin.version /tmp/versions/ardupilot
 RUN set -eux; \
     ARDUPILOT_GAZEBO_REF="$(cat /tmp/versions/ardupilot_gazebo_plugin.version)"; \
     test -n "${ARDUPILOT_GAZEBO_REF}"; \
-    git clone --filter=blob:none --no-checkout https://github.com/ArduPilot/ardupilot_gazebo.git /home/dev/ardupilot_gazebo; \
+    git clone --filter=blob:none --no-checkout https://github.com/bertrand-awz/ardupilot_gazebo.git /home/dev/ardupilot_gazebo; \
     git -C /home/dev/ardupilot_gazebo checkout --detach "${ARDUPILOT_GAZEBO_REF}"; \
     git -C /home/dev/ardupilot_gazebo submodule update --init --recursive; \
     cd /home/dev/ardupilot_gazebo; \
