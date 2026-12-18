@@ -159,6 +159,8 @@ RUN apt-get update \
        python3-colcon-common-extensions python3-rosdep python3-vcstool \
     && rm -rf /var/lib/apt/lists/*
 
+COPY simulation/world_home.py /usr/local/lib/avion/world_home.py
+
 COPY --chown=root:root docker/install-launchers.sh /usr/local/bin/install-avion-launchers.sh
 RUN chmod 0755 /usr/local/bin/install-avion-launchers.sh \
     && /usr/local/bin/install-avion-launchers.sh
