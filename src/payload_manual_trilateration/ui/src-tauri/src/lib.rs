@@ -314,6 +314,115 @@ struct D3kbleEnvelope {
     payload: Option<Value>,
 }
 
+fn expand_compact_position_payload(payload: &mut Value) -> Result<(), String> {
+    let object = payload
+        .as_object_mut()
+        .ok_or_else(|| "position telemetry must be a JSON object".to_string())?;
+
+    let state = object
+        .get("e")
+        .cloned()
+        .ok_or_else(|| "compact position telemetry is missing state".to_string())?;
+    let tag = object
+        .get("p")
+        .and_then(Value::as_array)
+        .filter(|values| values.len() == 2)
+        .cloned()
+        .ok_or_else(|| "compact position telemetry has an invalid tag position".to_string())?;
+    let motion = object
+        .get("m")
+        .and_then(Value::as_array)
+        .filter(|values| values.len() == 7)
+        .cloned()
+        .ok_or_else(|| "compact position telemetry has invalid motion diagnostics".to_string())?;
+
+    let number = |values: &[Value], index: usize, label: &str| -> Result<f64, String> {
+        values
+            .get(index)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("compact position telemetry has invalid {label}"))
+    };
+    let range_count = object
+        .get("n")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "compact position telemetry has invalid range count".to_string())?;
+    let rejected_ranges = object
+        .get("j")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "compact position telemetry has invalid rejected-range count".to_string())?;
+    let residual = object.get("r").cloned().unwrap_or(Value::Null);
+    let device_monotonic_us = object.get("t").cloned().unwrap_or(Value::Null);
+
+    let yaw_variance = number(&motion, 1, "yaw variance")?;
+    let yaw_rate_variance = number(&motion, 2, "yaw-rate variance")?;
+    let state_estimate = if state.is_null() {
+        Value::Null
+    } else {
+        let values = state
+            .as_array()
+            .filter(|values| values.len() == 10)
+            .ok_or_else(|| "compact position telemetry has an invalid state".to_string())?;
+        let quality = values[9]
+            .as_str()
+            .ok_or_else(|| "compact position telemetry has invalid state quality".to_string())?;
+        json!({
+            "x": number(values, 0, "x")?,
+            "y": number(values, 1, "y")?,
+            "vx": number(values, 2, "vx")?,
+            "vy": number(values, 3, "vy")?,
+            "yaw": number(values, 4, "yaw")?,
+            "yaw_rate": number(values, 5, "yaw rate")?,
+            "covariance_xy_m2": [
+                number(values, 6, "x variance")?,
+                number(values, 7, "xy covariance")?,
+                number(values, 8, "y variance")?
+            ],
+            "yaw_variance_rad2": yaw_variance,
+            "yaw_rate_variance_rad2_s2": yaw_rate_variance,
+            "quality": quality
+        })
+    };
+
+    let quality = object
+        .get("q")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "compact position telemetry has invalid quality".to_string())?
+        .to_string();
+    let tag_x = number(&tag, 0, "tag x")?;
+    let tag_y = number(&tag, 1, "tag y")?;
+    let diagnostics = json!({
+        "yaw_initialized": motion[0]
+            .as_bool()
+            .ok_or_else(|| "compact position telemetry has invalid heading status".to_string())?,
+        "yaw_variance_rad2": yaw_variance,
+        "yaw_rate_variance_rad2_s2": yaw_rate_variance,
+        "updates": unsigned_from_value(&motion[3], "motion updates")?,
+        "rejected_updates": unsigned_from_value(&motion[4], "rejected motion updates")?,
+        "initialization_streak": unsigned_from_value(&motion[5], "heading initialization streak")?,
+        "innovation_norm_m_s": motion[6].clone()
+    });
+
+    object.insert("version".into(), json!(1));
+    object.insert("state_estimate".into(), state_estimate);
+    object.insert("tag_position_m".into(), json!({ "x": tag_x, "y": tag_y }));
+    object.insert("residual_m".into(), residual);
+    object.insert("device_monotonic_us".into(), device_monotonic_us);
+    object.insert("range_count".into(), json!(range_count));
+    object.insert("rejected_ranges".into(), json!(rejected_ranges));
+    object.insert("quality".into(), json!(quality));
+    object.insert("motion_diagnostics".into(), diagnostics);
+    for key in ["e", "p", "r", "t", "n", "j", "q", "m"] {
+        object.remove(key);
+    }
+    Ok(())
+}
+
+fn unsigned_from_value(value: &Value, label: &str) -> Result<u64, String> {
+    value
+        .as_u64()
+        .ok_or_else(|| format!("compact position telemetry has invalid {label}"))
+}
+
 fn unix_time_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -765,6 +874,16 @@ fn handle_events(
                         );
                         continue;
                     }
+                    if payload.get("protocol").and_then(Value::as_str)
+                        == Some("payload-manual-position")
+                        && payload.get("version").and_then(Value::as_u64) == Some(2)
+                        && payload.get("type").and_then(Value::as_str) == Some("position")
+                    {
+                        if let Err(error) = expand_compact_position_payload(&mut payload) {
+                            eprintln!("[controller-telemetry] invalid compact position message: {error}");
+                            continue;
+                        }
+                    }
                     if payload.get("protocol").and_then(Value::as_str) == Some("payload-manual-position")
                         && payload.get("version").and_then(Value::as_u64) == Some(1)
                         && payload.get("type").and_then(Value::as_str) == Some("position")
@@ -772,15 +891,15 @@ fn handle_events(
                         telemetry_count += 1;
                         let telemetry_sequence = payload.get("sequence").and_then(Value::as_u64);
                         let device_us = payload.get("device_monotonic_us").and_then(Value::as_u64);
-                        let position = payload.get("position_m").cloned().unwrap_or(Value::Null);
+                        let state_estimate = payload.get("state_estimate").cloned().unwrap_or(Value::Null);
                         let controller_received_ms = payload.get("controller_received_unix_ms").and_then(Value::as_u64);
                         let emit_started = Instant::now();
                         let emit_result = app.emit("payload-position", payload);
                         eprintln!(
-                            "[controller-telemetry] position emitted: sequence={:?} device_us={:?} position={} host_received_unix_ms={:?} emit_ok={} emit_ms={:.2} total_handle_ms={:.2}",
+                            "[controller-telemetry] position emitted: sequence={:?} device_us={:?} state_estimate={} host_received_unix_ms={:?} emit_ok={} emit_ms={:.2} total_handle_ms={:.2}",
                             telemetry_sequence,
                             device_us,
-                            position,
+                            state_estimate,
                             controller_received_ms,
                             emit_result.is_ok(),
                             emit_started.elapsed().as_secs_f64() * 1000.0,
@@ -1324,6 +1443,81 @@ mod outbound_scheduler_tests {
             attempts: 0,
             source_d3k_message_id: None,
         }
+    }
+
+    #[test]
+    fn compact_position_telemetry_expands_to_ui_schema() {
+        let mut payload = json!({
+            "protocol": "payload-manual-position",
+            "version": 2,
+            "type": "position",
+            "sequence": 42,
+            "e": [1.0, 2.0, 0.3, 0.4, 0.5, 0.06, 0.01, 0.002, 0.02, "good"],
+            "p": [1.01, 2.02],
+            "r": 0.012,
+            "t": 123456,
+            "n": 5,
+            "j": 1,
+            "q": "good",
+            "m": [true, 0.04, 0.09, 8, 1, 3, 0.015]
+        });
+
+        expand_compact_position_payload(&mut payload).unwrap();
+
+        assert_eq!(payload["version"], 1);
+        assert_eq!(payload["state_estimate"]["yaw_variance_rad2"], 0.04);
+        assert_eq!(payload["state_estimate"]["yaw_rate_variance_rad2_s2"], 0.09);
+        assert_eq!(
+            payload["state_estimate"]["covariance_xy_m2"],
+            json!([0.01, 0.002, 0.02])
+        );
+        assert_eq!(payload["motion_diagnostics"]["updates"], 8);
+        assert_eq!(payload["motion_diagnostics"]["rejected_updates"], 1);
+        assert_eq!(payload["tag_position_m"]["x"], 1.01);
+        assert!(payload.get("e").is_none());
+    }
+
+    #[test]
+    fn compact_position_without_heading_keeps_state_unavailable_and_variance_visible() {
+        let mut payload = json!({
+            "protocol": "payload-manual-position",
+            "version": 2,
+            "type": "position",
+            "sequence": 43,
+            "e": null,
+            "p": [0.1, -0.2],
+            "r": null,
+            "t": 123456,
+            "n": 3,
+            "j": 0,
+            "q": "good",
+            "m": [false, 3.289868133696453, 0.25, 0, 0, 0, null]
+        });
+
+        expand_compact_position_payload(&mut payload).unwrap();
+
+        assert!(payload["state_estimate"].is_null());
+        assert_eq!(payload["motion_diagnostics"]["yaw_initialized"], false);
+        assert_eq!(payload["motion_diagnostics"]["yaw_variance_rad2"], 3.289868133696453);
+        assert_eq!(payload["tag_position_m"]["y"], -0.2);
+    }
+
+    #[test]
+    fn compact_position_rejects_malformed_state_without_panicking() {
+        let mut payload = json!({
+            "protocol": "payload-manual-position",
+            "version": 2,
+            "type": "position",
+            "sequence": 44,
+            "e": [1.0, 2.0],
+            "p": [0.1, -0.2],
+            "n": 3,
+            "j": 0,
+            "q": "good",
+            "m": [false, 3.289868133696453, 0.25, 0, 0, 0, null]
+        });
+
+        assert!(expand_compact_position_payload(&mut payload).is_err());
     }
 
     #[test]

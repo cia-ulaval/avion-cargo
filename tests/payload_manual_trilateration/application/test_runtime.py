@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +42,18 @@ class FakeWheelController:
             self.fail_next_command = False
             raise RuntimeError("simulated wheel command failure")
         self.commands.append(velocity)
+
+
+class FakePositioning:
+    def __init__(self):
+        self.velocities = []
+        self.snapshot = SimpleNamespace(heading=SimpleNamespace(angle_rad=0.0))
+
+    def latest_state(self):
+        return None
+
+    def set_body_velocity(self, velocity):
+        self.velocities.append(velocity)
 
 
 class FakeDistanceSensor:
@@ -159,16 +172,25 @@ async def test_failed_safety_stop_is_retried_by_a_delayed_retry_task():
     peer = FakePeer()
     wheels = FakeWheelController()
     sensor = FakeDistanceSensor()
-    runtime = ManualControlRuntime(peer, wheels, sensor, ManualControlLimits(command_timeout_ms=500))
+    positioning = FakePositioning()
+    runtime = ManualControlRuntime(
+        peer, wheels, sensor, ManualControlLimits(command_timeout_ms=500), positioning
+    )
     stop_event = asyncio.Event()
     task = asyncio.create_task(runtime.run(stop_event))
     try:
         await peer.queue.put(ManualControlCommand("session-a", 1, "arm"))
         await peer.queue.put(ManualControlCommand("session-a", 2, "drive", ReferenceVelocity(0.05, 0.0, 0.0)))
         await asyncio.sleep(0.02)
+        assert positioning.velocities[-1] == BodyVelocity(0.05, 0.0, 0.0)
         wheels.fail_next_stop = True
         await peer.queue.put(ManualControlCommand("session-a", 3, "disarm"))
+        await asyncio.sleep(0.05)
+        # A failed hardware stop does not make the previous setpoint disappear
+        # from the fusion input. The zero command is published only on success.
+        assert positioning.velocities[-1] == BodyVelocity(0.05, 0.0, 0.0)
         await asyncio.sleep(0.25)
+        assert positioning.velocities[-1] == BodyVelocity(0.0, 0.0, 0.0)
         assert runtime._armed is False
         assert runtime._outputs_may_be_active is False
         assert wheels.stops >= 4  # startup, arm, failed disarm, and successful retry
@@ -296,3 +318,17 @@ async def test_manual_runtime_disarms_if_no_drive_follows_arm_handshake_grace():
     finally:
         stop_event.set()
         await task
+
+
+def test_manual_runtime_exposes_the_positioning_state_source():
+    state = object()
+    positioning = type("Positioning", (), {"latest_state": lambda self: state})()
+    runtime = ManualControlRuntime(
+        FakePeer(),
+        FakeWheelController(),
+        FakeDistanceSensor(),
+        ManualControlLimits(),
+        positioning,
+    )
+
+    assert runtime.latest_state() is state

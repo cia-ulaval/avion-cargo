@@ -1,12 +1,12 @@
 {
-  "payload_id": "payload-manual-simulator",
+  "payload_id": "payload-1",
   "uart_device": "/tmp/payload-anchor",
   "controller_peer_id": 2,
   "uwb": {
     "anchor_id_by_target_id": {
-      "3": "anchor-3",
-      "4": "anchor-4",
-      "5": "anchor-5"
+      "3": "plane-anchor-front-left",
+      "4": "plane-anchor-front-right",
+      "5": "plane-anchor-back"
     }
   },
   "wheels": [
@@ -44,29 +44,44 @@
       }
     }
   ],
-  "positioning": {
-    "tag_height_m": 0.081,
-    "payload_to_tag_xy_m": [
+  "sensor_offsets": {
+    "payload_chassis_origin_z_in_vtol_frame_m": -0.15,
+    "payload_to_tag_offset_m": [
       0.012,
-      -0.006
+      -0.006,
+      0.09
     ],
-    "anchors": {
-      "anchor-3": {
-        "x": -0.3,
-        "y": 0.0,
-        "z": 0.05
-      },
-      "anchor-4": {
-        "x": 0.3,
-        "y": 0.0,
-        "z": 0.05
-      },
-      "anchor-5": {
-        "x": 0.0,
-        "y": 0.2,
-        "z": 0.08
-      }
-    },
-    "range_std_m": 0.03
+    "anchor_positions_in_vtol_frame_m": {
+      "plane-anchor-front-left": [
+        0.0,
+        0.3,
+        -0.1
+      ],
+      "plane-anchor-front-right": [
+        0.0,
+        -0.3,
+        -0.1
+      ],
+      "plane-anchor-back": [
+        0.2,
+        0.0,
+        -0.07
+      ]
+    }
+  },
+  "ekf": {
+    "range_std_m": 0.03,
+    "acceleration_noise_std_m_s2": 0.1,
+    "initial_velocity_std_m_s": 0.5,
+    "max_range_age_us": 250000,
+    "initialization_window_us": 250000,
+    "max_initialization_residual_m": 0.12,
+    "outlier_gate_sigma": 5.0,
+    "motion": {
+      "body_velocity_model_std_m_s": 0.1,
+      "angular_acceleration_noise_std_rad_s2": 0.7,
+      "initial_yaw_rate_std_rad_s": 0.5,
+      "minimum_translation_observability_chi2": 11.83
+    }
   }
 }

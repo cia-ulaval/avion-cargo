@@ -4,16 +4,17 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 from loguru import logger
 
 from payload.application.omni_wheel_controller import OmniWheelController
-from payload.application.positioning_runtime import PayloadPositioningRuntime
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.positioning.distance_sensor import DistanceSensor
-from payload.domain.positioning.events import DistanceFailure, DistanceSample
+from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
 from payload_manual_trilateration.domain.manual_control import ReferenceVelocity
 from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer import D3kbleManualControlPeer
+from shared.contracts.payload_planar_state import PayloadPlanarStateEstimate
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +33,19 @@ class ManualControlLimits:
             raise ValueError("command_timeout_ms must be an integer in [100, 5000]")
 
 
+class PositioningRuntime(Protocol):
+    """Structural interface shared by the legacy and range-only estimators."""
+
+    @property
+    def snapshot(self) -> Any: ...
+
+    def set_body_velocity(self, velocity: BodyVelocity) -> None: ...
+
+    def process(self, event: DistanceEvent) -> Any: ...
+
+    def latest_state(self) -> PayloadPlanarStateEstimate | None: ...
+
+
 class ManualControlRuntime:
     """Run the independent, event-driven manual payload-control application."""
 
@@ -41,7 +55,7 @@ class ManualControlRuntime:
         wheel_controller: OmniWheelController,
         distance_sensor: DistanceSensor,
         limits: ManualControlLimits,
-        positioning_runtime: PayloadPositioningRuntime | None = None,
+        positioning_runtime: PositioningRuntime | None = None,
     ) -> None:
         self._peer = peer
         self._wheel_controller = wheel_controller
@@ -62,6 +76,13 @@ class ManualControlRuntime:
 
         self._outputs_may_be_active = False
         self._stop_retry_task: asyncio.Task[None] | None = None
+
+    def latest_state(self) -> PayloadPlanarStateEstimate | None:
+        """Expose the sensor-agnostic chassis-state API populated by positioning."""
+        if self._positioning is None:
+            return None
+        source = getattr(self._positioning, "latest_state", None)
+        return source() if callable(source) else None
 
     async def run(self, stop_event: asyncio.Event) -> None:
         await self._peer.start()
@@ -162,6 +183,8 @@ class ManualControlRuntime:
                 else:
                     self._outputs_may_be_active = False
                     self._current_setpoint = BodyVelocity(0.0, 0.0, 0.0)
+                    if self._positioning is not None:
+                        self._positioning.set_body_velocity(self._current_setpoint)
                     return
         finally:
             if self._stop_retry_task is asyncio.current_task():
@@ -169,10 +192,6 @@ class ManualControlRuntime:
 
     async def _stop_wheels_safely(self, reason: str) -> bool:
         """Attempt a stop and retry asynchronously if an actuator write fails."""
-        if self._positioning is not None:
-            # The last drive setpoint is not a valid motion observation after a
-            # STOP, DISARM, watchdog expiry, or actuator fault.
-            self._positioning.set_body_velocity(BodyVelocity(0.0, 0.0, 0.0))
         try:
             await self._wheel_controller.stop()
         except Exception as exc:
@@ -184,6 +203,8 @@ class ManualControlRuntime:
 
         self._outputs_may_be_active = False
         self._current_setpoint = BodyVelocity(0.0, 0.0, 0.0)
+        if self._positioning is not None:
+            self._positioning.set_body_velocity(self._current_setpoint)
         await self._cancel_stop_retry()
         return True
 
@@ -301,7 +322,9 @@ class ManualControlRuntime:
         """Rotate anchor-reference translation into the payload body frame."""
         angle = 0.0
         if self._positioning is not None:
-            angle = self._positioning.snapshot.heading.angle_rad
+            heading = self._positioning.snapshot.heading.angle_rad
+            if heading is not None:
+                angle = heading
         c, s = math.cos(angle), math.sin(angle)
         return BodyVelocity(
             c * velocity.vx_m_s + s * velocity.vy_m_s,

@@ -1,11 +1,11 @@
 import asyncio
 import json
+import math
 from concurrent.futures import Future
 from types import SimpleNamespace
 
 import pytest
 
-from payload.domain.positioning.heading_estimator import HeadingEstimate
 from payload_manual_trilateration.domain.manual_control import ManualControlCommand, ReferenceVelocity
 from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer import (
     D3kbleManualControlPeer,
@@ -185,10 +185,24 @@ async def test_positioning_telemetry_fits_d3kble_496_byte_envelope():
         covariance_xy_m2=(0.000185, 0.000002, 0.000125),
         quality="good",
     )
+    state_estimate = SimpleNamespace(
+        sequence=12345,
+        published_at_monotonic_ns=123456789,
+        frame_id="vtol_gravity_aligned_frame",
+        reference_point="payload_chassis_origin",
+        x_m=0.0198,
+        y_m=0.2055,
+        vx_m_s=0.1,
+        vy_m_s=-0.02,
+        yaw_rad=0.3,
+        yaw_rate_rad_s=0.01,
+        covariance=tuple(tuple(0.0001 if row == column else 0.0 for column in range(6)) for row in range(6)),
+        quality="good",
+    )
     snapshot = SimpleNamespace(
         tag_estimate=estimate,
-        payload_position=Position(0.0198, 0.2055, 0.081),
-        heading=HeadingEstimate(0.3, 0.8, 123),
+        state_estimate=state_estimate,
+        heading=SimpleNamespace(initialized=True, angle_rad=0.3, variance_rad2=0.01),
         status="tracking",
         anchors_xy_m=(
             ("anchor-3", -1.0, -0.6),
@@ -196,14 +210,18 @@ async def test_positioning_telemetry_fits_d3kble_496_byte_envelope():
             ("anchor-5", 0.0, 1.2),
         ),
         payload_to_tag_xy_m=(0.012, -0.006),
-        reference_origin_world_m=(0.0, -0.2, 0.06),
-        reference_x_axis_world=(1.0, 0.0, 0.0),
-        reference_y_axis_world=(0.0, 1.0, 0.0167),
+        tag_height_m=0.081,
+        motion_updates=8,
+        rejected_motion_updates=1,
+        heading_initialization_streak=3,
+        motion_innovation_norm_m_s=0.012,
+        yaw_rate_variance_rad2_s2=0.04,
     )
 
     await peer.send_positioning(snapshot)
     frame_ticket = node.comms.ticket
     assert node.comms.sent[1]["protocol"] == "payload-manual-position-frame"
+    assert node.comms.sent[1]["frame_id"] == "vtol_gravity_aligned_frame"
     frame_envelope = {
         "v": 1,
         "id": "0" * 32,
@@ -219,8 +237,16 @@ async def test_positioning_telemetry_fits_d3kble_496_byte_envelope():
     peer_id, payload = node.comms.sent
     assert peer_id == 2
     assert payload["protocol"] == "payload-manual-position"
-    assert payload["position_m"] == {"x": 0.0198, "y": 0.2055}
-    assert payload["tag_position_m"] == {"x": 0.0318, "y": 0.1995}
+    assert payload["version"] == 2
+    assert payload["e"][0] == 0.0198
+    assert payload["e"][1] == 0.2055
+    assert payload["p"] == [0.0318, 0.1995]
+    assert len(payload["e"]) == 10
+    assert payload["e"][6:9] == [0.0001, 0.0, 0.0001]
+    assert payload["m"][1] == pytest.approx(0.0001)
+    assert payload["m"][2] == pytest.approx(0.0001)
+    assert payload["m"][3] == 8
+    assert payload["m"][4] == 1
 
     envelope = {
         "v": 1,
@@ -240,7 +266,6 @@ async def test_peer_reports_waiting_for_fresh_ranges_without_a_position_estimate
     peer = D3kbleManualControlPeer(node, router, controller_peer_id=2)
     snapshot = SimpleNamespace(
         tag_estimate=None,
-        payload_position=None,
         status="waiting_for_fresh_ranges",
         range_count=2,
         rejected_range_count=4,
@@ -250,9 +275,7 @@ async def test_peer_reports_waiting_for_fresh_ranges_without_a_position_estimate
             ("anchor-5", 0.0, 1.2),
         ),
         payload_to_tag_xy_m=(0.012, -0.006),
-        reference_origin_world_m=(0.0, -0.2, 0.081),
-        reference_x_axis_world=(1.0, 0.0, 0.0),
-        reference_y_axis_world=(0.0, 1.0, 0.0),
+        tag_height_m=0.081,
     )
 
     await peer.send_positioning(snapshot)
@@ -291,8 +314,7 @@ async def test_peer_does_not_retransmit_the_same_position_sequence():
     )
     snapshot = SimpleNamespace(
         tag_estimate=estimate,
-        payload_position=Position(0.0198, 0.2055, 0.081),
-        heading=HeadingEstimate(0.3, 0.8, 3),
+        heading=SimpleNamespace(initialized=True, angle_rad=0.3, variance_rad2=0.01),
         status="tracking",
         anchors_xy_m=(
             ("anchor-3", -1.0, -0.6),
@@ -300,11 +322,15 @@ async def test_peer_does_not_retransmit_the_same_position_sequence():
             ("anchor-5", 0.0, 1.2),
         ),
         payload_to_tag_xy_m=(0.012, -0.006),
-        reference_origin_world_m=(0.0, -0.2, 0.081),
-        reference_x_axis_world=(1.0, 0.0, 0.0),
-        reference_y_axis_world=(0.0, 1.0, 0.0),
+        tag_height_m=0.081,
         range_count=3,
         rejected_range_count=0,
+        state_estimate=None,
+        motion_updates=0,
+        rejected_motion_updates=0,
+        heading_initialization_streak=0,
+        motion_innovation_norm_m_s=None,
+        yaw_rate_variance_rad2_s2=math.pi**2,
     )
 
     await peer.send_positioning(snapshot)
@@ -336,8 +362,7 @@ async def test_positioning_sender_coalesces_backlog_and_sends_only_latest_estima
         )
         return SimpleNamespace(
             tag_estimate=estimate,
-            payload_position=Position(x, 0.0, 0.081),
-            heading=HeadingEstimate(0.0, 0.8, 3),
+            heading=SimpleNamespace(initialized=True, angle_rad=0.0, variance_rad2=0.01),
             status="tracking",
             anchors_xy_m=(
                 ("anchor-3", -1.0, -0.6),
@@ -345,11 +370,15 @@ async def test_positioning_sender_coalesces_backlog_and_sends_only_latest_estima
                 ("anchor-5", 0.0, 1.2),
             ),
             payload_to_tag_xy_m=(0.012, 0.0),
-            reference_origin_world_m=(0.0, 0.0, 0.081),
-            reference_x_axis_world=(1.0, 0.0, 0.0),
-            reference_y_axis_world=(0.0, 1.0, 0.0),
+            tag_height_m=0.081,
             range_count=3,
             rejected_range_count=0,
+            motion_updates=3,
+            rejected_motion_updates=0,
+            heading_initialization_streak=3,
+            motion_innovation_norm_m_s=0.01,
+            yaw_rate_variance_rad2_s2=0.25,
+            state_estimate=None,
         )
 
     # The frame is sent once, and no position is queued until it is ACKed.

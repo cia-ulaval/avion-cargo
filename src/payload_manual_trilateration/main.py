@@ -8,7 +8,7 @@ from loguru import logger
 
 from payload_manual_trilateration.application.runtime import ManualControlLimits
 from payload_manual_trilateration.composition import build_manual_control_application
-from payload_manual_trilateration.infrastructure.configuration import ManualPayloadRuntimeConfiguration
+from payload_manual_trilateration.infrastructure.configuration import ManualPayloadTrilaterationConfiguration
 from shared.application import run_application
 
 
@@ -31,7 +31,7 @@ def main(
     config_path: Path,
     command_timeout_ms: int,
 ) -> None:
-    config = ManualPayloadRuntimeConfiguration.from_file(config_path)
+    config = ManualPayloadTrilaterationConfiguration.from_file(config_path)
     limits = ManualControlLimits(
         command_timeout_ms=command_timeout_ms,
     )

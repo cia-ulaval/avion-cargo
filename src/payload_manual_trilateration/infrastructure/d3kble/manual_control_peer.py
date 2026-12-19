@@ -266,20 +266,19 @@ class D3kbleManualControlPeer:
                 "protocol": "payload-manual-position-frame",
                 "version": 1,
                 "type": "reference_frame",
+                "frame_id": "vtol_gravity_aligned_frame",
+                "reference_point": "payload_chassis_origin",
                 "anchors_xy_m": [
                     {"id": anchor_id, "x": round(x, 3), "y": round(y, 3)} for anchor_id, x, y in snapshot.anchors_xy_m
                 ],
                 "payload_to_tag_xy_m": [round(value, 3) for value in snapshot.payload_to_tag_xy_m],
-                "tag_height_m": round(snapshot.reference_origin_world_m[2], 3),
-                "origin_world_m": [round(value, 3) for value in snapshot.reference_origin_world_m],
-                "x_axis_world": [round(value, 4) for value in snapshot.reference_x_axis_world],
-                "y_axis_world": [round(value, 4) for value in snapshot.reference_y_axis_world],
+                "tag_height_m": round(snapshot.tag_height_m, 3),
             }
             self._queue_positioning_message(frame_payload, kind="frame")
             return
 
         estimate = snapshot.tag_estimate
-        if estimate is None or snapshot.payload_position is None:
+        if estimate is None:
             status_key = (
                 str(snapshot.status),
                 int(getattr(snapshot, "range_count", 0)),
@@ -311,32 +310,60 @@ class D3kbleManualControlPeer:
         if now - self._last_positioning_acked_at < 0.1:
             return
 
+        state = getattr(snapshot, "state_estimate", None)
+        # This compact v2 wire representation is expanded by the controller's
+        # Tauri bridge before reaching the UI. Arrays avoid spending most of
+        # the 496-byte D3K application envelope on repeated JSON field names.
+        state_payload = None
+        if state is not None:
+            state_payload = [
+                round(state.x_m, 4),
+                round(state.y_m, 4),
+                round(state.vx_m_s, 4),
+                round(state.vy_m_s, 4),
+                round(state.yaw_rad, 4),
+                round(state.yaw_rate_rad_s, 4),
+                round(state.covariance[0][0], 6),
+                round(state.covariance[0][1], 6),
+                round(state.covariance[1][1], 6),
+                state.quality,
+            ]
+
+        yaw_variance = (
+            float(state.covariance[4][4])
+            if state is not None
+            else float(snapshot.heading.variance_rad2)
+        )
+        yaw_rate_variance = (
+            float(state.covariance[5][5])
+            if state is not None
+            else float(snapshot.yaw_rate_variance_rad2_s2)
+        )
         payload = {
             "protocol": "payload-manual-position",
-            "version": 1,
+            "version": 2,
             "type": "position",
             "sequence": estimate.sequence,
-            "position_m": {
-                "x": round(snapshot.payload_position.x, 4),
-                "y": round(snapshot.payload_position.y, 4),
-            },
-            "tag_position_m": {
-                "x": round(estimate.position.x, 4),
-                "y": round(estimate.position.y, 4),
-            },
-            "residual_m": round(estimate.residual_m, 4) if estimate.residual_m is not None else None,
-            "covariance_xy_m2": (
-                [round(value, 6) for value in estimate.covariance_xy_m2]
-                if estimate.covariance_xy_m2 is not None
-                else None
-            ),
-            "device_monotonic_us": estimate.device_monotonic_us,
-            "heading_rad": round(snapshot.heading.angle_rad, 4),
-            "heading_confidence": round(snapshot.heading.confidence, 3),
-            "heading_observations": snapshot.heading.observations,
-            "range_count": int(getattr(snapshot, "range_count", len(estimate.anchor_ids))),
-            "rejected_ranges": int(getattr(snapshot, "rejected_range_count", 0)),
-            "quality": estimate.quality,
+            "e": state_payload,
+            "p": [round(estimate.position.x, 4), round(estimate.position.y, 4)],
+            "r": round(estimate.residual_m, 4) if estimate.residual_m is not None else None,
+            "t": estimate.device_monotonic_us,
+            "n": int(getattr(snapshot, "range_count", len(estimate.anchor_ids))),
+            "j": int(getattr(snapshot, "rejected_range_count", 0)),
+            "q": estimate.quality,
+            "m": [
+                bool(snapshot.heading.initialized),
+                round(yaw_variance, 6),
+                round(yaw_rate_variance, 6),
+                int(snapshot.motion_updates),
+                int(snapshot.rejected_motion_updates),
+                int(snapshot.heading_initialization_streak),
+                (
+                    round(snapshot.motion_innovation_norm_m_s, 4)
+                    if snapshot.motion_innovation_norm_m_s is not None
+                    else None
+                ),
+            ],
         }
         self._queue_positioning_message(payload, kind="position", sequence=estimate.sequence)
 

@@ -26,7 +26,7 @@
 .map-legend{display:flex;flex-wrap:wrap;gap:8px 14px;padding:10px 2px 0;color:#73818a;font-size:9px}
 .map-legend span{display:flex;align-items:center;gap:6px}
 .map-legend i{display:inline-block;width:9px;height:9px;border-radius:50%;flex:0 0 9px}
-.legend-anchor{background:#4f7184}.legend-payload{background:#2f7657}.legend-heading{width:17px!important;height:3px!important;border-radius:2px!important;background:#2e865e}.legend-uncertainty{background:#d49b38;opacity:.7}
+.legend-anchor{background:#4f7184}.legend-payload{background:#2f7657}.legend-tag{background:#d28a34}.legend-heading{width:17px!important;height:3px!important;border-radius:2px!important;background:#2e865e}.legend-uncertainty{background:#d49b38;opacity:.7}
 .position-readout{display:flex;flex-direction:column;gap:10px;min-width:0}
 .readout-group{padding:12px 13px;background:#f8fafb;border:1px solid #e7ecef;border-radius:6px}
 .readout-label{display:block;margin-bottom:9px;color:#72808a;font-size:9px;font-weight:800;letter-spacing:.85px;text-transform:uppercase}

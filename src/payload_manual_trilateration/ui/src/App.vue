@@ -43,28 +43,45 @@ let uiPositionMessages = 0;
 let uiPositionWindowStartedAt = 0;
 type AnchorPosition = { id: string; x: number; y: number };
 type PositionFrameTelemetry = {
+  frame_id: 'vtol_gravity_aligned_frame';
+  reference_point: 'payload_chassis_origin';
   anchors_xy_m: AnchorPosition[];
   payload_to_tag_xy_m: [number, number];
   tag_height_m: number;
-  origin_world_m: [number, number, number];
-  x_axis_world: [number, number, number];
-  y_axis_world: [number, number, number];
+};
+type PayloadPlanarStateTelemetry = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  yaw: number;
+  yaw_rate: number;
+  covariance_xy_m2: [number, number, number];
+  yaw_variance_rad2: number;
+  yaw_rate_variance_rad2_s2: number;
+  quality: 'good' | 'degraded' | 'poor' | 'unknown';
 };
 type PositioningStatusTelemetry = {
   status: string;
   range_count: number;
   rejected_ranges: number;
 };
+type MotionDiagnosticsTelemetry = {
+  yaw_initialized: boolean;
+  yaw_variance_rad2: number;
+  yaw_rate_variance_rad2_s2: number;
+  updates: number;
+  rejected_updates: number;
+  initialization_streak: number;
+  innovation_norm_m_s: number | null;
+};
 type PositionTelemetry = {
   sequence: number;
-  position_m: { x: number; y: number };
+  state_estimate: PayloadPlanarStateTelemetry | null;
+  motion_diagnostics?: MotionDiagnosticsTelemetry;
   tag_position_m: { x: number; y: number };
   residual_m: number | null;
-  covariance_xy_m2: [number, number, number] | null;
   device_monotonic_us: number | null;
-  heading_rad: number;
-  heading_confidence: number;
-  heading_observations: number;
   range_count?: number;
   rejected_ranges?: number;
   quality?: string;
@@ -75,14 +92,24 @@ const positioningAvailability = ref<PositioningStatusTelemetry | null>(null);
 const positioningFrame = ref<PositionFrameTelemetry | null>(null);
 const positioningAgeMs = ref<number | null>(null);
 const formatMetres = (value: number) => `${value.toFixed(3)} m`;
-const formatHeading = (value: number) => `${(value * 180 / Math.PI).toFixed(1)}°`;
-const formatVector = (value: [number, number, number]) => `(${value.map(component => component.toFixed(3)).join(', ')}) m`;
-const formatOffset = (value: [number, number]) => `(${value.map(component => component.toFixed(3)).join(', ')}) m`;
-const positionSigma = (covariance: [number, number, number] | null) => {
-  if (!covariance) return '—';
-  const [xx, xy, yy] = covariance;
+const formatSpeed = (value: number) => `${value.toFixed(3)} m/s`;
+const chassisPositionSigma = (state: PayloadPlanarStateTelemetry | null) => {
+  if (!state) return '—';
+  const [xx, xy, yy] = state.covariance_xy_m2;
   const largestEigenvalue = (xx + yy + Math.sqrt((xx - yy) ** 2 + 4 * xy ** 2)) / 2;
   return `±${Math.sqrt(Math.max(0, largestEigenvalue)).toFixed(3)} m`;
+};
+const yawSigma = (position: PositionTelemetry | null) => {
+  if (!position) return '—';
+  const variance = position.state_estimate?.yaw_variance_rad2
+    ?? position.motion_diagnostics?.yaw_variance_rad2;
+  return variance === undefined ? '—' : `±${(Math.sqrt(Math.max(0, variance)) * 180 / Math.PI).toFixed(1)}°`;
+};
+const yawRateSigma = (position: PositionTelemetry | null) => {
+  if (!position) return '—';
+  const variance = position.state_estimate?.yaw_rate_variance_rad2_s2
+    ?? position.motion_diagnostics?.yaw_rate_variance_rad2_s2;
+  return variance === undefined ? '—' : `±${Math.sqrt(Math.max(0, variance)).toFixed(3)} rad/s`;
 };
 const positioningStale = computed(() =>
   positioningAvailability.value !== null && positioningAvailability.value.status !== 'tracking'
@@ -90,37 +117,26 @@ const positioningStale = computed(() =>
     : positioning.value === null || positioningAgeMs.value === null || positioningAgeMs.value > 1200
 );
 const positioningStatusLabel = computed(() => {
-  if (positioningAvailability.value && positioningAvailability.value.status !== 'tracking') {
-    return `Waiting for fresh ranges (${positioningAvailability.value.range_count}/3)`;
-  }
-  if (!positioning.value) return 'Waiting for position telemetry';
+  const state = positioningAvailability.value?.status;
+  const count = positioningAvailability.value?.range_count ?? 0;
+  if (state === 'waiting_for_initial_ranges') return `Initializing from ranges (${count}/3)`;
+  if (state === 'waiting_for_fresh_initial_ranges') return `Waiting for recent ranges (${count}/3)`;
+  if (state === 'initialization_geometry_or_residual_rejected') return 'Initial geometry rejected · reacquiring';
+  if (state === 'waiting_for_fresh_ranges') return 'Estimate stale · reinitializing';
+  if (state && state !== 'tracking') return state.replaceAll('_', ' ');
+  if (!positioning.value) return 'Waiting for range telemetry';
   if (positioningStale.value) return 'Telemetry stale';
-  return 'Live estimate';
+  if (positioning.value && !positioning.value.state_estimate) return 'Tag tracking · chassis orientation unavailable';
+  return 'Chassis state available';
 });
-const headingInitialized = computed(() => (positioning.value?.heading_observations ?? 0) > 0);
-const worldPayloadPosition = computed(() => {
-  const point = positioning.value?.position_m;
-  const frame = positioningFrame.value;
-  if (!point || !frame) return null;
-  const [ox, oy, oz] = frame.origin_world_m;
-  const [xx, xy, xz] = frame.x_axis_world;
-  const [yx, yy, yz] = frame.y_axis_world;
-  const nx = xy * yz - xz * yy;
-  const ny = xz * yx - xx * yz;
-  const nz = xx * yy - xy * yx;
-  if (Math.abs(nz) < 1e-6) return null;
-  const baseZ = oz + point.x * xz + point.y * yz;
-  const normalDistance = (frame.tag_height_m - baseZ) / nz;
-  return {
-    x: ox + point.x * xx + point.y * yx + normalDistance * nx,
-    y: oy + point.x * xy + point.y * yy + normalDistance * ny,
-    z: frame.tag_height_m,
-  };
+const chassisPosition = computed(() => {
+  const state = positioning.value?.state_estimate;
+  return state ? { x: state.x, y: state.y } : null;
 });
 const plotLayout = computed(() => {
   const anchors = positioningFrame.value?.anchors_xy_m ?? [];
   const points = anchors.map(anchor => ({ x: anchor.x, y: anchor.y }));
-  if (positioning.value) points.push({ x: positioning.value.position_m.x, y: positioning.value.position_m.y });
+  if (chassisPosition.value) points.push(chassisPosition.value);
   if (positioning.value?.tag_position_m) {
     points.push({ x: positioning.value.tag_position_m.x, y: positioning.value.tag_position_m.y });
   }
@@ -146,23 +162,10 @@ const anchorPolygonPoints = computed(() => {
   if (anchors.length < 3) return '';
   return [...anchors, anchors[0]].map(anchor => `${mapX(anchor.x)},${mapY(anchor.y)}`).join(' ');
 });
-const headingArrow = computed(() => {
-  const position = positioning.value?.position_m;
-  if (!position) return null;
-  const length = 0.32;
-  const angle = positioning.value!.heading_rad;
-  return {
-    x1: mapX(position.x),
-    y1: mapY(position.y),
-    x2: mapX(position.x + length * Math.cos(angle)),
-    y2: mapY(position.y + length * Math.sin(angle)),
-  };
-});
+
 const uncertaintyEllipse = computed(() => {
-  const covariance = positioning.value?.covariance_xy_m2;
-  // The solver covariance belongs to the UWB tag estimate, not the
-  // payload reference point obtained by applying the heading-dependent lever arm.
-  const position = positioning.value?.tag_position_m;
+  const covariance = positioning.value?.state_estimate?.covariance_xy_m2;
+  const position = chassisPosition.value;
   if (!covariance || !position) return null;
   const [xx, xy, yy] = covariance;
   const root = Math.sqrt(Math.max(0, (xx - yy) ** 2 + 4 * xy ** 2));
@@ -380,7 +383,7 @@ onMounted(async () => {
   status.value = await invoke<Status>('get_status');
   unlistenStatus = await listen<Status>('controller-status', event => { status.value = event.payload; });
   unlistenPositionFrame = await listen<PositionFrameTelemetry>('payload-position-frame', event => {
-    console.info('[telemetry-ui] reference frame received', event.payload);
+    console.info('[telemetry-ui] VTOL gravity-aligned frame received', event.payload);
     positioningFrame.value = event.payload;
   });
   unlistenPosition = await listen<PositionTelemetry>('payload-position', event => {
@@ -397,11 +400,10 @@ onMounted(async () => {
       deviceMonotonicUs: message.device_monotonic_us,
       deviceDeltaUs,
       controllerToUiMs: message.controller_received_unix_ms ? now - message.controller_received_unix_ms : null,
-      position: message.position_m,
+      stateEstimate: message.state_estimate,
       tagPosition: message.tag_position_m,
       residualM: message.residual_m,
       quality: message.quality,
-      headingRad: message.heading_rad,
       rangeCount: message.range_count,
       rejectedRanges: message.rejected_ranges,
     });
@@ -530,22 +532,16 @@ onUnmounted(() => {
 
     <section class="panel positioning-panel">
       <div class="section-title">
-        <div><span class="eyebrow">UWB POSITIONING · LIVE AUDIT</span><h2>Anchor reference frame</h2></div>
+        <div><span class="eyebrow">UWB RANGE-ONLY FILTER · LIVE AUDIT</span><h2>VTOL gravity-aligned frame</h2></div>
         <span class="position-live" :class="positioningStale ? 'stale' : 'live'">{{ positioningStatusLabel }}</span>
       </div>
       <p v-if="positioningFrame" class="frame-definition">
-        Local XY origin (world): <b>{{ formatVector(positioningFrame.origin_world_m) }}</b>
-        · +X world axis: <b>{{ formatVector(positioningFrame.x_axis_world) }}</b>
-        · +Y world axis: <b>{{ formatVector(positioningFrame.y_axis_world) }}</b>
+        Origin: <b>VTOL main_frame</b> · axes: <b>gravity-aligned, VTOL heading convention</b>
+        · reference point: <b>payload chassis origin</b>
       </p>
       <div class="position-audit">
         <div class="position-map-wrap">
-          <svg class="position-map" viewBox="0 0 720 390" role="img" aria-label="Top-down anchor reference frame with estimated payload position and heading">
-            <defs>
-              <marker id="heading-arrowhead" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">
-                <path d="M0,0 L7,3.5 L0,7 z" />
-              </marker>
-            </defs>
+          <svg class="position-map" viewBox="0 0 720 390" role="img" aria-label="Top-down VTOL gravity-aligned frame with UWB anchor positions and estimated payload chassis and tag positions">
             <line class="map-axis" x1="42" :y1="mapY(0)" x2="678" :y2="mapY(0)" />
             <line class="map-axis" :x1="mapX(0)" y1="22" :x2="mapX(0)" y2="358" />
             <polygon v-if="anchorPolygonPoints" class="anchor-triangle" :points="anchorPolygonPoints" />
@@ -564,29 +560,19 @@ onUnmounted(() => {
               :transform="`rotate(${uncertaintyEllipse.rotation} ${uncertaintyEllipse.cx} ${uncertaintyEllipse.cy})`"
             />
             <line
-              v-if="positioning && positioning.tag_position_m"
+              v-if="chassisPosition && positioning?.tag_position_m"
               class="tag-offset-line"
-              :x1="mapX(positioning.position_m.x)"
-              :y1="mapY(positioning.position_m.y)"
+              :x1="mapX(chassisPosition.x)"
+              :y1="mapY(chassisPosition.y)"
               :x2="mapX(positioning.tag_position_m.x)"
               :y2="mapY(positioning.tag_position_m.y)"
             />
-            <line
-              v-if="headingArrow && positioning && headingInitialized && positioning.heading_confidence > 0"
-              class="heading-vector"
-              :class="{ stale: positioningStale }"
-              :x1="headingArrow.x1"
-              :y1="headingArrow.y1"
-              :x2="headingArrow.x2"
-              :y2="headingArrow.y2"
-              marker-end="url(#heading-arrowhead)"
-            />
             <circle
-              v-if="positioning"
+              v-if="chassisPosition"
               class="payload-marker"
               :class="{ stale: positioningStale }"
-              :cx="mapX(positioning.position_m.x)"
-              :cy="mapY(positioning.position_m.y)"
+              :cx="mapX(chassisPosition.x)"
+              :cy="mapY(chassisPosition.y)"
               r="8"
             />
             <circle
@@ -598,47 +584,53 @@ onUnmounted(() => {
             />
             <text class="axis-label" x="660" y="179">+X</text>
             <text class="axis-label" x="370" y="34">+Y</text>
-            <text v-if="!positioning" class="map-empty" x="360" y="195" text-anchor="middle">Waiting for a valid three-anchor solution</text>
+            <text v-if="!positioning" class="map-empty" x="360" y="195" text-anchor="middle">Waiting for three recent initialization ranges</text>
           </svg>
           <div class="map-legend">
             <span><i class="legend-anchor" /> UWB anchor</span>
-            <span><i class="legend-payload" /> Payload reference point</span>
-            <span><i class="legend-heading" /> Heading vector</span>
-            <span><i class="legend-uncertainty" /> 2σ tag XY uncertainty</span>
+            <span><i class="legend-payload" /> Estimated payload chassis origin</span>
+            <span><i class="legend-tag" /> UWB tag position</span>
+            <span><i class="legend-uncertainty" /> 2σ chassis XY uncertainty</span>
           </div>
         </div>
         <div class="position-readout">
           <div class="readout-group">
-            <span class="readout-label">Payload position · local plane XY</span>
-            <div class="coordinate-row"><span>Local X</span><strong>{{ positioning ? formatMetres(positioning.position_m.x) : '—' }}</strong></div>
-            <div class="coordinate-row"><span>Local Y</span><strong>{{ positioning ? formatMetres(positioning.position_m.y) : '—' }}</strong></div>
-            <div class="coordinate-row"><span>World X</span><strong>{{ worldPayloadPosition ? formatMetres(worldPayloadPosition.x) : '—' }}</strong></div>
-            <div class="coordinate-row"><span>World Y</span><strong>{{ worldPayloadPosition ? formatMetres(worldPayloadPosition.y) : '—' }}</strong></div>
-            <div class="coordinate-row"><span>Tag height · ground Z</span><strong>{{ positioningFrame ? formatMetres(positioningFrame.tag_height_m) : '—' }}</strong></div>
-            <div class="coordinate-row"><span>Body → tag offset</span><strong>{{ positioningFrame ? formatOffset(positioningFrame.payload_to_tag_xy_m) : '—' }}</strong></div>
+            <span class="readout-label">Payload chassis origin · vtol_gravity_aligned_frame</span>
+            <div class="coordinate-row"><span>X</span><strong>{{ positioning?.state_estimate ? formatMetres(positioning.state_estimate.x) : 'Unavailable' }}</strong></div>
+            <div class="coordinate-row"><span>Y</span><strong>{{ positioning?.state_estimate ? formatMetres(positioning.state_estimate.y) : 'Unavailable' }}</strong></div>
+            <div class="coordinate-row"><span>Vx</span><strong>{{ positioning?.state_estimate ? formatSpeed(positioning.state_estimate.vx) : 'Unavailable' }}</strong></div>
+            <div class="coordinate-row"><span>Vy</span><strong>{{ positioning?.state_estimate ? formatSpeed(positioning.state_estimate.vy) : 'Unavailable' }}</strong></div>
+            <div class="coordinate-row"><span>Yaw</span><strong>{{ positioning?.state_estimate ? `${positioning.state_estimate.yaw.toFixed(3)} rad` : 'Unavailable' }}</strong></div>
+            <div class="coordinate-row"><span>Yaw rate</span><strong>{{ positioning?.state_estimate ? `${positioning.state_estimate.yaw_rate.toFixed(3)} rad/s` : 'Unavailable' }}</strong></div>
           </div>
           <div class="readout-group heading-readout">
-            <span class="readout-label">Heading estimate · from +X</span>
-            <strong class="heading-value">{{ !positioning ? '—' : headingInitialized ? formatHeading(positioning.heading_rad) : 'Uninitialized (0° default)' }}</strong>
-            <div class="heading-confidence"><span>Confidence</span><b>{{ positioning ? `${(positioning.heading_confidence * 100).toFixed(0)}%` : '—' }}</b></div>
-            <div class="heading-confidence"><span>Accepted observations</span><b>{{ positioning?.heading_observations ?? 0 }}</b></div>
+            <span class="readout-label">UWB tag diagnostic</span>
+            <div class="coordinate-row"><span>Tag X</span><strong>{{ positioning ? formatMetres(positioning.tag_position_m.x) : '—' }}</strong></div>
+            <div class="coordinate-row"><span>Tag Y</span><strong>{{ positioning ? formatMetres(positioning.tag_position_m.y) : '—' }}</strong></div>
+            <div class="coordinate-row"><span>Tag Z · VTOL frame</span><strong>{{ positioningFrame ? formatMetres(positioningFrame.tag_height_m) : '—' }}</strong></div>
+            <div class="coordinate-row"><span>Chassis-to-tag offset · body frame</span><strong>{{ positioningFrame ? `(${positioningFrame.payload_to_tag_xy_m.map(v => v.toFixed(3)).join(', ')}) m` : '—' }}</strong></div>
           </div>
           <div class="readout-group quality-readout">
-            <span class="readout-label">Position quality</span>
-            <div class="quality-row"><span>Range RMS residual</span><b>{{ positioning?.residual_m === null || !positioning ? '—' : formatMetres(positioning.residual_m) }}</b></div>
-            <div class="quality-row"><span>Estimated tag XY σ</span><b>{{ positionSigma(positioning?.covariance_xy_m2 ?? null) }}</b></div>
-            <div class="quality-row"><span>Solver quality</span><b>{{ positioning?.quality ?? (positioning?.residual_m === null || !positioning ? '—' : positioning.residual_m < 0.08 ? 'good' : 'degraded') }}</b></div>
+            <span class="readout-label">Estimate quality</span>
+            <div class="quality-row"><span>Range residual</span><b>{{ positioning?.residual_m === null || !positioning ? '—' : formatMetres(positioning.residual_m) }}</b></div>
+            <div class="quality-row"><span>Chassis XY σ</span><b>{{ chassisPositionSigma(positioning?.state_estimate ?? null) }}</b></div>
+            <div class="quality-row"><span>Yaw σ</span><b>{{ yawSigma(positioning) }}</b></div>
+            <div class="quality-row"><span>Yaw-rate σ</span><b>{{ yawRateSigma(positioning) }}</b></div>
+            <div class="quality-row"><span>Motion updates</span><b>{{ positioning?.motion_diagnostics?.updates ?? '—' }}</b></div>
+            <div class="quality-row"><span>Rejected motion updates</span><b>{{ positioning?.motion_diagnostics?.rejected_updates ?? '—' }}</b></div>
+            <div class="quality-row"><span>Heading observability streak</span><b>{{ positioning?.motion_diagnostics?.initialization_streak ?? '—' }} / 3</b></div>
+            <div class="quality-row"><span>Range filter quality</span><b>{{ positioning?.quality ?? '—' }}</b></div>
+            <div class="quality-row"><span>Chassis API quality</span><b>{{ positioning?.state_estimate?.quality ?? 'unavailable' }}</b></div>
             <div class="quality-row"><span>Fresh anchor ranges</span><b>{{ positioning?.range_count ?? '—' }} / {{ positioningFrame?.anchors_xy_m.length ?? '—' }}</b></div>
             <div class="quality-row"><span>Rejected range outliers</span><b>{{ positioningAvailability?.rejected_ranges ?? positioning?.rejected_ranges ?? '—' }}</b></div>
-            <div class="quality-row"><span>Range anchors</span><b>{{ positioningFrame?.anchors_xy_m.map(anchor => anchor.id).join(', ') ?? '—' }}</b></div>
             <div class="quality-row"><span>Telemetry age</span><b>{{ positioningAgeMs === null ? '—' : `${(positioningAgeMs / 1000).toFixed(1)} s` }}</b></div>
           </div>
         </div>
       </div>
-      <p class="positioning-note">Position is re-solved after each accepted individual range using the latest fresh range from each anchor; measurements are never grouped into synchronized sweeps. Heading is inferred from stable translation only. Stops and in-place rotation do not provide heading observations.</p>
+      <p class="positioning-note">The joint ESKF fuses asynchronous UWB ranges with a noisy constraint from the body-frame velocity setpoint. Both sources update one position, velocity, yaw, yaw-rate state and covariance. Heading remains unavailable until translational motion makes it observable; the tag-to-chassis offset is then compensated, including its velocity contribution. This PR exposes and visualizes the state API; it does not implement the motion controller or use an IMU.</p>
     </section>
 
-    <footer class="footer"><span>WASD · fixed anchor reference plane (+X / −X, +Y / −Y)</span><span>Q / E · rotate about plane normal</span><span>Heading inferred during translation</span></footer>
+    <footer class="footer"><span>WASD · payload body axes</span><span>Q / E · rotate about plane normal</span><span>UWB + translation-motion ESKF · no IMU</span></footer>
     <div v-if="error" class="error" role="alert">{{ error }}<button @click="error=''">Dismiss</button></div>
   </main>
 </template>
