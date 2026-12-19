@@ -12,8 +12,8 @@ from payload.infrastructure.configuration import (
     WheelConfiguration,
     parse_payload_runtime_fields,
 )
-from shared.infrastructure.configuration import integer
 from shared.contracts.geometry import Position
+from shared.infrastructure.configuration import integer
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,24 +81,14 @@ class RangeMotionEskfConfiguration:
 
         return cls(
             range_std_m=_positive_float(raw, "range_std_m", section="ekf", default=0.02),
-            acceleration_noise_std_m_s2=_positive_float(
-                raw, "acceleration_noise_std_m_s2", section="ekf", default=0.7
-            ),
-            initial_velocity_std_m_s=_positive_float(
-                raw, "initial_velocity_std_m_s", section="ekf", default=0.5
-            ),
-            max_range_age_us=_positive_integer(
-                raw, "max_range_age_us", section="ekf", default=250_000
-            ),
-            initialization_window_us=_positive_integer(
-                raw, "initialization_window_us", section="ekf", default=250_000
-            ),
+            acceleration_noise_std_m_s2=_positive_float(raw, "acceleration_noise_std_m_s2", section="ekf", default=0.7),
+            initial_velocity_std_m_s=_positive_float(raw, "initial_velocity_std_m_s", section="ekf", default=0.5),
+            max_range_age_us=_positive_integer(raw, "max_range_age_us", section="ekf", default=250_000),
+            initialization_window_us=_positive_integer(raw, "initialization_window_us", section="ekf", default=250_000),
             max_initialization_residual_m=_positive_float(
                 raw, "max_initialization_residual_m", section="ekf", default=0.12
             ),
-            outlier_gate_sigma=_positive_float(
-                raw, "outlier_gate_sigma", section="ekf", default=5.0
-            ),
+            outlier_gate_sigma=_positive_float(raw, "outlier_gate_sigma", section="ekf", default=5.0),
             body_velocity_model_std_m_s=_positive_float(
                 motion, "body_velocity_model_std_m_s", section="ekf.motion", default=0.05
             ),
@@ -172,21 +162,12 @@ def _parse_sensor_offsets(raw: Any) -> SensorOffsetsConfiguration:
         "sensor_offsets.payload_to_tag_offset_m",
     )
     chassis_z = raw.get("payload_chassis_origin_z_in_vtol_frame_m")
-    if (
-        isinstance(chassis_z, bool)
-        or not isinstance(chassis_z, (int, float))
-        or not math.isfinite(chassis_z)
-    ):
-        raise ValueError(
-            "sensor_offsets.payload_chassis_origin_z_in_vtol_frame_m must be finite numeric height"
-        )
+    if isinstance(chassis_z, bool) or not isinstance(chassis_z, (int, float)) or not math.isfinite(chassis_z):
+        raise ValueError("sensor_offsets.payload_chassis_origin_z_in_vtol_frame_m must be finite numeric height")
 
     anchors_raw = raw.get("anchor_positions_in_vtol_frame_m")
     if not isinstance(anchors_raw, dict) or len(anchors_raw) < 3:
-        raise ValueError(
-            "sensor_offsets.anchor_positions_in_vtol_frame_m "
-            "must define at least three anchors"
-        )
+        raise ValueError("sensor_offsets.anchor_positions_in_vtol_frame_m " "must define at least three anchors")
 
     anchors: dict[str, Position] = {}
     for anchor_id, value in anchors_raw.items():
@@ -213,9 +194,7 @@ def _finite_offset_vector(value: Any, name: str) -> tuple[float, float, float]:
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError(f"{name} must contain exactly three coordinates")
     if any(
-        isinstance(component, bool)
-        or not isinstance(component, (int, float))
-        or not math.isfinite(component)
+        isinstance(component, bool) or not isinstance(component, (int, float)) or not math.isfinite(component)
         for component in value
     ):
         raise ValueError(f"{name} must contain three finite numeric coordinates")

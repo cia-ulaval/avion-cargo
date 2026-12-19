@@ -173,9 +173,7 @@ async def test_failed_safety_stop_is_retried_by_a_delayed_retry_task():
     wheels = FakeWheelController()
     sensor = FakeDistanceSensor()
     positioning = FakePositioning()
-    runtime = ManualControlRuntime(
-        peer, wheels, sensor, ManualControlLimits(command_timeout_ms=500), positioning
-    )
+    runtime = ManualControlRuntime(peer, wheels, sensor, ManualControlLimits(command_timeout_ms=500), positioning)
     stop_event = asyncio.Event()
     task = asyncio.create_task(runtime.run(stop_event))
     try:

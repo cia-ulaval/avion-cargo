@@ -123,7 +123,9 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._angular_acceleration_variance = float(angular_acceleration_noise_std_rad_s2) ** 2
         self._initial_yaw_rate_variance = float(initial_yaw_rate_std_rad_s) ** 2
         self._minimum_translation_observability_chi2 = float(minimum_translation_observability_chi2)
-        if len(payload_to_tag_offset_xy_m) != 2 or not all(math.isfinite(value) for value in payload_to_tag_offset_xy_m):
+        if len(payload_to_tag_offset_xy_m) != 2 or not all(
+            math.isfinite(value) for value in payload_to_tag_offset_xy_m
+        ):
             raise ValueError("payload_to_tag_offset_xy_m must contain two finite values")
         self._payload_to_tag_offset_xy_m = tuple(float(value) for value in payload_to_tag_offset_xy_m)
         self._body_velocity = BodyVelocity(0.0, 0.0, 0.0)
@@ -179,10 +181,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
 
     @property
     def anchors_xy_m(self) -> tuple[tuple[str, float, float], ...]:
-        return tuple(
-            (anchor_id, float(position.x), float(position.y))
-            for anchor_id, position in self._anchors.items()
-        )
+        return tuple((anchor_id, float(position.x), float(position.y)) for anchor_id, position in self._anchors.items())
 
     @property
     def state_vector(self) -> tuple[float, float, float, float, float, float] | None:
@@ -335,9 +334,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self,
     ) -> tuple[np.ndarray, float, np.ndarray] | None:
         records = [
-            self._bootstrap_ranges[anchor_id]
-            for anchor_id in self._anchor_ids
-            if anchor_id in self._bootstrap_ranges
+            self._bootstrap_ranges[anchor_id] for anchor_id in self._anchor_ids if anchor_id in self._bootstrap_ranges
         ]
         if len(records) < 3:
             return None
@@ -461,9 +458,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._state = self._state + gain[:, 0] * innovation
         self._state[4] = _wrap(float(self._state[4]))
         identity_minus_kh = np.eye(6) - gain @ jacobian
-        self._covariance = (
-            identity_minus_kh @ self._covariance @ identity_minus_kh.T
-            + self._range_variance * (gain @ gain.T)
+        self._covariance = identity_minus_kh @ self._covariance @ identity_minus_kh.T + self._range_variance * (
+            gain @ gain.T
         )
         self._covariance = self._symmetrize_and_floor(self._covariance)
         self._last_innovation_abs = abs(innovation)
@@ -519,9 +515,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             # stalled or the ranges only contain noise.
             velocity_covariance = self._covariance[2:4, 2:4]
             try:
-                velocity_observability = float(
-                    velocity @ np.linalg.solve(velocity_covariance, velocity)
-                )
+                velocity_observability = float(velocity @ np.linalg.solve(velocity_covariance, velocity))
             except np.linalg.LinAlgError:
                 self._translation_observability_streak = 0
                 return False
@@ -547,9 +541,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             rotational_velocity_std = math.sqrt(self._initial_yaw_rate_variance) * float(
                 np.linalg.norm(self._payload_to_tag_offset_xy_m)
             )
-            yaw_variance += (
-                self._body_velocity_model_variance + rotational_velocity_std**2
-            ) / command_speed**2
+            yaw_variance += (self._body_velocity_model_variance + rotational_velocity_std**2) / command_speed**2
             yaw_variance = min(yaw_variance, math.pi**2 / 3.0)
             self._state[4] = yaw
             self._covariance[:, 4] = yaw_cross_covariance
@@ -561,9 +553,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             sine = math.sin(yaw)
             rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
             expected_velocity = rotation @ command_xy
-            self._last_motion_innovation_norm_m_s = float(
-                np.linalg.norm(expected_velocity - velocity)
-            )
+            self._last_motion_innovation_norm_m_s = float(np.linalg.norm(expected_velocity - velocity))
             self._motion_update_count += 1
             return True
 
@@ -604,8 +594,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._state[4] = _wrap(float(self._state[4]))
         identity_minus_kh = np.eye(6, dtype=float) - gain @ jacobian
         self._covariance = (
-            identity_minus_kh @ self._covariance @ identity_minus_kh.T
-            + gain @ measurement_covariance @ gain.T
+            identity_minus_kh @ self._covariance @ identity_minus_kh.T + gain @ measurement_covariance @ gain.T
         )
         self._covariance = self._symmetrize_and_floor(self._covariance)
         self._motion_update_count += 1
@@ -702,8 +691,6 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         values, vectors = np.linalg.eigh(result)
         values = np.maximum(values, 1e-12)
         return (vectors * values) @ vectors.T
-
-
 
 
 def _wrap(angle: float) -> float:

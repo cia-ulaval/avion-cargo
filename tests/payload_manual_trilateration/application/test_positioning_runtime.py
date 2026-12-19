@@ -11,7 +11,6 @@ from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKa
 from payload_manual_trilateration.application.positioning_runtime import RangeMotionPositioningRuntime
 from shared.contracts.geometry import Position
 
-
 ANCHORS = {
     "front-left": Position(-0.25, -0.02, 0.184),
     "front-right": Position(0.25, -0.02, 0.184),

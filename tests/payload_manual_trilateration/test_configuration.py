@@ -98,7 +98,9 @@ def test_configuration_rejects_payload_to_tag_offset_that_is_not_a_3d_vector(tmp
     path = tmp_path / "bad-payload-offset.json"
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    with pytest.raises(ValueError, match=r"sensor_offsets\.payload_to_tag_offset_m must contain exactly three coordinates"):
+    with pytest.raises(
+        ValueError, match=r"sensor_offsets\.payload_to_tag_offset_m must contain exactly three coordinates"
+    ):
         ManualPayloadTrilaterationConfiguration.from_file(path)
 
 
@@ -132,14 +134,14 @@ def test_payload_to_tag_offset_matches_the_payload_sdf_link():
     tag_coordinates = [float(value) for value in (tag_pose.text or "").split()[:3]]
     assert config.sensor_offsets.payload_to_tag_offset_m == pytest.approx(tag_coordinates)
 
+
 def test_configured_vtol_frame_positions_match_restored_simulation_sdf():
     config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
     simulation_world = ET.parse(ROOT / "simulation" / "worlds" / "payload_manual_trilateration.sdf").getroot()
     vtol_world = ET.parse(ROOT / "simulation" / "worlds" / "runway_vtol_faruco.sdf").getroot()
 
     vtol_include = next(
-        include for include in vtol_world.findall(".//include")
-        if include.findtext("uri") == "model://vtol"
+        include for include in vtol_world.findall(".//include") if include.findtext("uri") == "model://vtol"
     )
     vtol_pose = [float(value) for value in (vtol_include.findtext("pose") or "").split()]
     assert len(vtol_pose) == 6
@@ -167,23 +169,16 @@ def test_configured_vtol_frame_positions_match_restored_simulation_sdf():
     for anchor_id, (model_name, device_id) in fixtures.items():
         model = simulation_world.find(f".//model[@name='{model_name}']")
         assert model is not None
-        world_position = [
-            float(value)
-            for value in (model.findtext("pose") or "").split()[:3]
-        ]
+        world_position = [float(value) for value in (model.findtext("pose") or "").split()[:3]]
         expected_vtol = world_to_vtol(world_position)
         anchor = config.sensor_offsets.anchors_by_id[anchor_id]
         assert (anchor.x, anchor.y, anchor.z) == pytest.approx(expected_vtol, abs=1e-9)
         assert model.findtext(".//plugin/nvs/uwb/device_id") == str(device_id)
 
     payload_include = next(
-        include for include in simulation_world.findall(".//include")
-        if include.findtext("uri") == "model://payload"
+        include for include in simulation_world.findall(".//include") if include.findtext("uri") == "model://payload"
     )
-    payload_world_pose = [
-        float(value)
-        for value in (payload_include.findtext("pose") or "").split()[:3]
-    ]
+    payload_world_pose = [float(value) for value in (payload_include.findtext("pose") or "").split()[:3]]
     payload_chassis_in_vtol = world_to_vtol(payload_world_pose)
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     assert document["sensor_offsets"]["payload_chassis_origin_z_in_vtol_frame_m"] == pytest.approx(

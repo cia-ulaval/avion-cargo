@@ -329,15 +329,9 @@ class D3kbleManualControlPeer:
                 state.quality,
             ]
 
-        yaw_variance = (
-            float(state.covariance[4][4])
-            if state is not None
-            else float(snapshot.heading.variance_rad2)
-        )
+        yaw_variance = float(state.covariance[4][4]) if state is not None else float(snapshot.heading.variance_rad2)
         yaw_rate_variance = (
-            float(state.covariance[5][5])
-            if state is not None
-            else float(snapshot.yaw_rate_variance_rad2_s2)
+            float(state.covariance[5][5]) if state is not None else float(snapshot.yaw_rate_variance_rad2_s2)
         )
         payload = {
             "protocol": "payload-manual-position",

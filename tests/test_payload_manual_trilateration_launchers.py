@@ -123,7 +123,20 @@ def test_entrypoint_ui_launchers_use_the_shared_tauri_scaffold(tmp_path):
     tauri = shared_ui / "node_modules" / ".bin" / "tauri"
     tauri.parent.mkdir(parents=True)
     tauri.write_text(
-        '#!/usr/bin/env bash\nprintf "cwd=%s\\napp=%s\\n" "$PWD" "$AVION_UI_APP_DIR" > "$TAURI_CALL_LOG"\nprintf "%s\\n" "$@" >> "$TAURI_CALL_LOG"\n',
+        " ".join(
+            [
+                "#!/usr/bin/env bash\nprintf",
+                '"cwd=%s\\napp=%s\\n"',
+                '"$PWD"',
+                '"$AVION_UI_APP_DIR"',
+                ">",
+                '"$TAURI_CALL_LOG"\nprintf',
+                '"%s\\n"',
+                '"$@"',
+                ">>",
+                '"$TAURI_CALL_LOG"\n',
+            ]
+        ),
         encoding="utf-8",
     )
     tauri.chmod(0o755)
@@ -234,8 +247,12 @@ def test_entrypoint_ui_keeps_vue_and_rust_code_separate_but_shares_build_scaffol
     assert rust_sources[0] != rust_sources[1]
     assert vue_sources[0] != vue_sources[1]
 
-    legacy_manifest = (REPO_ROOT / "src" / "payload_manual" / "ui" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
-    trilateration_manifest = (REPO_ROOT / "src" / "payload_manual_trilateration" / "ui" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+    legacy_manifest = (REPO_ROOT / "src" / "payload_manual" / "ui" / "src-tauri" / "Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    trilateration_manifest = (
+        REPO_ROOT / "src" / "payload_manual_trilateration" / "ui" / "src-tauri" / "Cargo.toml"
+    ).read_text(encoding="utf-8")
     assert 'name = "payload-manual-controller"' in legacy_manifest
     assert 'name = "payload-manual-trilateration-controller"' in trilateration_manifest
     assert "tauri.workspace = true" in legacy_manifest

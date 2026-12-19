@@ -44,9 +44,7 @@ def _bootstrap(
 ) -> Position:
     result = None
     for sequence, (anchor_id, anchor) in enumerate(ANCHORS.items(), start=1):
-        result = estimator.update(
-            _sample(anchor_id, _range(position, anchor), sequence, timestamp_us)
-        )
+        result = estimator.update(_sample(anchor_id, _range(position, anchor), sequence, timestamp_us))
     assert result is not None
     return result.position
 
@@ -58,9 +56,7 @@ def test_initial_position_is_inferred_from_three_stationary_ranges_without_a_see
     assert estimator.state_vector is None
     assert estimator.update(_sample("back", _range(truth, ANCHORS["back"]), 1, 1_000_000)) is None
     assert estimator.update(_sample("front_right", _range(truth, ANCHORS["front_right"]), 1, 1_010_000)) is None
-    estimate = estimator.update(
-        _sample("front_left", _range(truth, ANCHORS["front_left"]), 1, 1_020_000)
-    )
+    estimate = estimator.update(_sample("front_left", _range(truth, ANCHORS["front_left"]), 1, 1_020_000))
 
     assert estimate is not None
     assert estimate.position.x == pytest.approx(truth.x, abs=1e-6)
@@ -137,9 +133,7 @@ def test_outlier_gate_rejects_a_bad_range_without_publishing_a_new_estimate():
     _bootstrap(estimator, Position(0.1, 0.02, TAG_HEIGHT_M))
     previous = estimator.latest_estimate
 
-    result = estimator.update(
-        _sample("front_left", 8.0, 2, 1_020_000)
-    )
+    result = estimator.update(_sample("front_left", 8.0, 2, 1_020_000))
 
     assert result is previous
     assert estimator.rejected_outliers == 1
@@ -155,9 +149,7 @@ def test_initialization_rejects_ranges_outside_the_configured_time_window():
 
     estimator.update(_sample("front_left", _range(truth, ANCHORS["front_left"]), 1, 1_000_000))
     estimator.update(_sample("front_right", _range(truth, ANCHORS["front_right"]), 1, 1_050_000))
-    result = estimator.update(
-        _sample("back", _range(truth, ANCHORS["back"]), 1, 1_149_000)
-    )
+    result = estimator.update(_sample("back", _range(truth, ANCHORS["back"]), 1, 1_149_000))
 
     assert result is None
     assert not estimator.initialized
@@ -212,7 +204,9 @@ def test_translation_command_initializes_yaw_with_uncertainty_and_updates_joint_
     truth_y = 0.0
 
     for sequence, (anchor_id, anchor) in enumerate(ANCHORS.items(), start=1):
-        estimator.update(_sample(anchor_id, _range(Position(truth_x, truth_y, TAG_HEIGHT_M), anchor), sequence, 1_000_000))
+        estimator.update(
+            _sample(anchor_id, _range(Position(truth_x, truth_y, TAG_HEIGHT_M), anchor), sequence, 1_000_000)
+        )
     assert estimator.initialized
     assert not estimator.yaw_initialized
 
@@ -261,9 +255,7 @@ def test_motion_constraint_is_applied_once_for_multiple_ranges_at_same_timestamp
 
     timestamp = 1_100_000
     for sequence, (anchor_id, anchor) in enumerate(ANCHORS.items(), start=2):
-        estimator.update(
-            _sample(anchor_id, _range(Position(0.02, 0.0, TAG_HEIGHT_M), anchor), sequence, timestamp)
-        )
+        estimator.update(_sample(anchor_id, _range(Position(0.02, 0.0, TAG_HEIGHT_M), anchor), sequence, timestamp))
     assert estimator.motion_update_count <= 1
 
 
