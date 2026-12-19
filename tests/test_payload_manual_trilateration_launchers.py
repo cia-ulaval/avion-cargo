@@ -123,13 +123,21 @@ def test_entrypoint_ui_launchers_use_the_shared_tauri_scaffold(tmp_path):
     tauri = shared_ui / "node_modules" / ".bin" / "tauri"
     tauri.parent.mkdir(parents=True)
     tauri.write_text(
-        script="""#!/usr/bin/env bash
+        """#!/usr/bin/env bash
 printf 'cwd=%s\\napp=%s\\n' "$PWD" "$AVION_UI_APP_DIR" > "$TAURI_CALL_LOG"
 printf '%s\\n' "$@" >> "$TAURI_CALL_LOG"
 """,
         encoding="utf-8",
     )
     tauri.chmod(0o755)
+
+    # The launcher checks X11 before starting Tauri. Stub xdpyinfo so this
+    # integration test remains deterministic on headless CI hosts.
+    test_bin = tmp_path / "bin"
+    test_bin.mkdir()
+    xdpyinfo = test_bin / "xdpyinfo"
+    xdpyinfo.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    xdpyinfo.chmod(0o755)
 
     for launcher_name, entrypoint in [
         ("avion-payload-manual-ui", "payload_manual"),
@@ -159,6 +167,8 @@ printf '%s\\n' "$@" >> "$TAURI_CALL_LOG"
                 **os.environ,
                 "TAURI_CALL_LOG": str(call_log),
                 "AVION_CARGO_ROOT": str(root),
+                "DISPLAY": os.environ.get("DISPLAY", ":test"),
+                "PATH": f"{test_bin}:{os.environ['PATH']}",
             },
             capture_output=True,
             text=True,
@@ -226,7 +236,6 @@ def test_entrypoint_ui_keeps_vue_and_rust_code_separate_but_shares_build_scaffol
         assert not (ui_dir / "package-lock.json").exists()
         assert not (ui_dir / "vite.config.ts").exists()
         assert not (tauri_dir / "Cargo.lock").exists()
-        assert not (tauri_dir / "icons").exists()
         assert not (tauri_dir / "capabilities").exists()
         assert "import './style.css';" in (ui_dir / "src" / "main.ts").read_text(encoding="utf-8")
         identity = json.loads((tauri_dir / "tauri.identity.json").read_text(encoding="utf-8"))

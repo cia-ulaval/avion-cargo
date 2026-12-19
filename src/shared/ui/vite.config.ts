@@ -4,8 +4,8 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
 const sharedUiRoot = fileURLToPath(new URL(".", import.meta.url));
-// npm executes workspace scripts from the selected UI package directory.
-const appRoot = resolve(process.cwd());
+// The shared Vite process is started by Tauri with the selected app directory.
+const appRoot = resolve(process.env.AVION_UI_APP_DIR ?? process.cwd());
 
 export default defineConfig({
   root: appRoot,

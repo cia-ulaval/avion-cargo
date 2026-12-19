@@ -9,5 +9,13 @@
     "typescript": "~5.7.2",
     "vite": "^6.0.0",
     "vue-tsc": "^2.2.0"
+  },
+  "scripts": {
+    "dev": "vite --config vite.config.ts",
+    "build": "vue-tsc --noEmit --project tsconfig.json && vite build --config vite.config.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "vue": "^3.5.0"
   }
 }
