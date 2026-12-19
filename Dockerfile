@@ -313,23 +313,6 @@ set -euo pipefail
 exec socat TCP-LISTEN:8086,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:8085
 SCRIPT
 
-cat > /usr/local/bin/avion-vtol <<'SCRIPT'
-#!/usr/bin/env bash
-set -Eeuo pipefail
-cd /workspace/avion-cargo
-
-CONFIG="${AVION_VTOL_CONFIG:-}"
-if [[ -z "$CONFIG" ]]; then
-  echo "AVION_VTOL_CONFIG must be set by the active simulation Compose file." >&2
-  exit 2
-fi
-if [[ ! -f "$CONFIG" ]]; then
-  echo "VTOL configuration does not exist: $CONFIG" >&2
-  exit 2
-fi
-exec poetry run run_vtol --config "$CONFIG"
-SCRIPT
-
 cat > /usr/local/bin/avion-payload <<'SCRIPT'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -344,7 +327,7 @@ if [[ ! -f "$CONFIG" ]]; then
   echo "Payload configuration does not exist: $CONFIG" >&2
   exit 2
 fi
-exec poetry run run_payload --config "$CONFIG"
+exec .venv/bin/python -m payload.main --config "$CONFIG"
 SCRIPT
 
 cat > /usr/local/bin/avion-payload-manual <<'SCRIPT'
@@ -424,10 +407,12 @@ SCRIPT
 chmod 0755 /usr/local/bin/avion-sitl /usr/local/bin/avion-gazebo \
   /usr/local/bin/avion-image-bridge /usr/local/bin/avion-autolander \
   /usr/local/bin/avion-entrypoint /usr/local/bin/avion-web-proxy \
-  /usr/local/bin/avion-vtol /usr/local/bin/avion-payload \
+  /usr/local/bin/avion-payload \
   /usr/local/bin/avion-payload-manual /usr/local/bin/avion-payload-manual-ui \
   /usr/local/bin/avion-d3k-diagnostics
 CREATE_LAUNCHERS
+
+COPY --chmod=0755 docker/avion-vtol.sh /usr/local/bin/avion-vtol
 
 USER dev
 

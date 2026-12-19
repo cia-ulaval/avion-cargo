@@ -1,5 +1,9 @@
+from dataclasses import replace
+
 from vtol import composition
+from vtol.application.mission.context import MissionContext
 from vtol.domain.camera_mount import CameraMount
+from vtol.domain.drone import DroneMode, LandedState
 from vtol.domain.models import TargetedMarker
 from vtol.infrastructure.d3kble.configuration import VtolRuntimeConfiguration
 from vtol.infrastructure.persistence.configuration_models import (
@@ -81,3 +85,37 @@ def test_run_vtol_remains_the_single_vtol_cli_entry_point():
     scripts = project["tool"]["poetry"]["scripts"]
     assert scripts["run_vtol"] == "vtol.main:main"
     assert sum(value.startswith("vtol.main:") for value in scripts.values()) == 1
+
+
+def test_mission_landing_is_lazy_and_receives_the_existing_drone(monkeypatch, sample_drone_status):
+    import asyncio
+    from unittest.mock import Mock
+
+    d3kble = FakeD3kbleApplication()
+    drone = FakeDrone()
+    service = Mock(owns_drone=False)
+    builder = Mock(return_value=service)
+    monkeypatch.setattr(composition, "build_vtol_d3kble_application", lambda config, node_factory=None: d3kble)
+    monkeypatch.setattr(composition, "build_landing_service", builder)
+    config = make_configuration()
+    app = composition.build_vtol_application(config, drone_factory=lambda config: drone, use_simulated_cam=True)
+    builder.assert_not_called()
+    assert not app.runtime.flight_controller.owns_drone
+
+    async def scenario():
+        mission = app.runtime.mission_orchestrator
+        status = replace(sample_drone_status(), mode=DroneMode.QLAND, landed_state=LandedState.LANDING)
+        await mission.step(MissionContext(status))
+        builder.assert_not_called()
+        await mission.step(MissionContext(status))
+        await mission.close()
+
+    asyncio.run(scenario())
+
+    builder.assert_called_once_with(config.autolanding, use_simulated_cam=True, drone=drone)
+    service.track_target.assert_called_once()
+    service.stream_video.assert_called_once()
+    service.stop.assert_called_once()
+    assert not drone.closed
+    app.close()
+    assert drone.closed

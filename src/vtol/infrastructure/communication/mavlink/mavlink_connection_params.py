@@ -9,6 +9,7 @@ class MavlinkConnectionParams:
     timeout: float = 30.0
     baud_rate: int = 921600
     fail_on_timeout: bool = True
+    read_mission_plan: bool = False
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.timeout) or self.timeout <= 0:
