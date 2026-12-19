@@ -16,6 +16,7 @@ TECHNICAL_MODULES = {
     "cv2",
     "picamera2",
     "pymavlink",
+    "sqlite3",
     "aiohttp",
     "aiortc",
     "av",
@@ -41,6 +42,25 @@ LAYER_RULES = (
     (
         "vtol/application",
         {"vtol.infrastructure", "vtol.ui", "vtol.composition", "vtol.simulation"},
+    ),
+    (
+        "vtol/application/intervention",
+        {
+            "vtol.application.mission",
+            "vtol.application.autolanding",
+            "vtol.domain.drone",
+            "vtol.domain.mission.execution_status",
+            "vtol.domain.mission.plan",
+            "vtol.domain.payload_peer",
+            "shared.infrastructure",
+            "asyncio",
+            "pymavlink",
+            "sqlite3",
+        },
+    ),
+    (
+        "vtol/application/mission",
+        {"vtol.domain.drone.DroneMode", "vtol.domain.drone.VtolState", "pymavlink"},
     ),
     (
         "payload/domain",
@@ -76,7 +96,8 @@ def test_core_imports_follow_layer_boundaries(relative_root: str, forbidden: set
                 imports = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 module = "." * node.level + (node.module or "")
-                imports = [importlib.util.resolve_name(module, package)]
+                source = importlib.util.resolve_name(module, package)
+                imports = [source, *(f"{source}.{alias.name}" for alias in node.names)]
             else:
                 continue
             for module in imports:

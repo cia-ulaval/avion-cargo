@@ -11,4 +11,4 @@ if [[ ! -f "$CONFIG" ]]; then
   echo "Payload configuration does not exist: $CONFIG" >&2
   exit 2
 fi
-exec poetry run run_payload --config "$CONFIG"
+exec .venv/bin/python -m payload.main --config "$CONFIG"

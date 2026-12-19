@@ -165,6 +165,8 @@ COPY --chown=root:root docker/install-launchers.sh /usr/local/bin/install-avion-
 RUN chmod 0755 /usr/local/bin/install-avion-launchers.sh \
     && /usr/local/bin/install-avion-launchers.sh
 
+COPY --chmod=0755 docker/avion-vtol.sh /usr/local/bin/avion-vtol
+
 USER dev
 
 ENTRYPOINT ["/usr/local/bin/avion-entrypoint"]

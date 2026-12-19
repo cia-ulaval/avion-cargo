@@ -4,6 +4,7 @@ import asyncio
 
 from loguru import logger
 
+from payload.application.transfers import Transfer, TransferPort
 from payload.domain.docking.plane_peer import PlanePeer
 from payload.domain.positioning.distance_sensor import DistanceSensor
 from payload.domain.positioning.events import DistanceFailure, DistanceSample
@@ -25,22 +26,40 @@ class PayloadApplicationRuntime:
     Consume D3Kble events.
     """
 
-    def __init__(self, plane_peer: PlanePeer, distance_sensor: DistanceSensor):
+    def __init__(
+        self,
+        plane_peer: PlanePeer,
+        distance_sensor: DistanceSensor,
+        *,
+        transfers: TransferPort | None = None,
+    ):
         self.plane_peer = plane_peer
         self.distance_sensor = distance_sensor
+        self._transfers = transfers
+        self._pending: dict[str, asyncio.Task] = {}
 
     async def run(self, stop_event: asyncio.Event) -> None:
         async with asyncio.TaskGroup() as group:
-            plane_task = group.create_task(self._consume_plane_events(), name="payload-plane-events")
+            plane_task = group.create_task(self._consume_plane_events(group), name="payload-plane-events")
             distance_task = group.create_task(self._consume_distance_events(), name="payload-distance-events")
             await stop_event.wait()
             plane_task.cancel()
             distance_task.cancel()
+            for task in self._pending.values():
+                task.cancel()
 
-    async def _consume_plane_events(self) -> None:
+    async def _consume_plane_events(self, group: asyncio.TaskGroup) -> None:
         async for event in self.plane_peer.events():
             if isinstance(event, (DockRequest, UndockRequest)):
-                await self._reject_unsupported_command(event)
+                if self._transfers is None:
+                    await self._reject_unsupported_command(event)
+                    continue
+                transfer = await self._transfers.reserve(event)
+                await self.plane_peer.acknowledge_command(transfer.receipt)
+                if transfer.receipt.accepted and transfer.result and event.command_id not in self._pending:
+                    self._pending[event.command_id] = group.create_task(
+                        self._report_transfer(transfer), name="payload-transfer-result"
+                    )
             elif isinstance(event, PayloadStatusRequested):
                 await self._report_unknown_status(event)
             elif isinstance(event, PlaneHeadingUpdated):
@@ -49,6 +68,17 @@ class PayloadApplicationRuntime:
                 logger.debug("Received DLZ snapshot revision {}", event.state.revision)
             else:
                 logger.warning("Ignoring unsupported plane event: {}", event)
+
+    async def _report_transfer(self, transfer: Transfer) -> None:
+        key = transfer.receipt.command_id
+        try:
+            result = await transfer.result()
+            await self.plane_peer.report_operation_event(result)
+            logger.info("Payload operation {} reported for {}", type(result).__name__, key)
+        except Exception:
+            logger.exception("Could not report payload operation {}", key)
+        finally:
+            self._pending.pop(key, None)
 
     async def _consume_distance_events(self) -> None:
         async for event in self.distance_sensor.events():

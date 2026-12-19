@@ -96,6 +96,7 @@ def test_connect_accepts_only_autopilot_and_initializes_status_from_first_heartb
         mavlink2.MAVLINK_MSG_ID_SYS_STATUS: 1_000_000,
         mavlink2.MAVLINK_MSG_ID_GPS_RAW_INT: 500_000,
         mavlink2.MAVLINK_MSG_ID_GLOBAL_POSITION_INT: 100_000,
+        mavlink2.MAVLINK_MSG_ID_ATTITUDE: 100_000,
         mavlink2.MAVLINK_MSG_ID_MISSION_CURRENT: 1_000_000,
         mavlink2.MAVLINK_MSG_ID_EXTENDED_SYS_STATE: 500_000,
     }
@@ -166,12 +167,12 @@ def test_optional_link_discovers_late_autopilot_and_requests_streams_once(link):
     assert status.alt_m == 42
     assert (connection.target_system, connection.target_component) == (7, 1)
     requests = [message for message in connection.outgoing if message.get_type() == "COMMAND_LONG"]
-    assert len(requests) == 6
+    assert len(requests) == 7
     assert all((message.target_system, message.target_component) == (7, 1) for message in requests)
     connection.incoming.extend([heartbeat(system=8, mode=4), heartbeat(system=7)])
     assert drone.get_status().mode is DroneMode.LAND
     requests_before = [message for message in connection.outgoing if message.get_type() == "COMMAND_LONG"]
-    assert len(requests_before) == 6
+    assert requests_before == requests
 
     connection.incoming.extend([heartbeat(system=8, mode=4), heartbeat(system=7)])
 
@@ -308,7 +309,69 @@ def test_mission_progress_and_landed_state_are_observed_separately(link):
 
     drone._handle_message(SimpleNamespace(get_type=lambda: "EXTENDED_SYS_STATE", vtol_state=3, landed_state=1))
     assert drone.status.landed_state is LandedState.ON_GROUND
+    assert drone.status.landed_state_timestamp_s is not None
     assert drone.status.vtol_state is VtolState.MULTICOPTER
+
+
+def test_flight_request_rejection_must_be_addressed_to_the_companion(link):
+    drone, connection, clock = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    reply = mavlink2.MAVLink_command_ack_message(
+        mavlink2.MAV_CMD_DO_SET_MODE,
+        mavlink2.MAV_RESULT_DENIED,
+        target_system=connection.source_system,
+        target_component=190,
+    )
+    drone._handle_message(reply)
+    assert drone.status.flight_request_rejected_at_s is None
+    reply.target_component = connection.source_component
+    drone._handle_message(reply)
+    assert drone.status.flight_request_rejected_at_s == clock.now
+
+
+def test_replaced_plan_blocks_a_command_at_the_same_mission_item(link):
+    from vtol.domain.mission.plan import FlightPlan
+    from vtol.infrastructure.communication.mavlink.mission_download import MissionDownload
+
+    drone, connection, _ = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    drone._plans = MissionDownload()
+    drone._plans.plan = FlightPlan("new", ())
+    assert drone._mission_item_is_current(15, "new")
+    before = len(connection.outgoing)
+    assert not drone.request_mode(DroneMode.QLAND, expected_mission_seq=15, expected_revision="old")
+    drone._plans.invalidate()
+    assert not drone.request_precision_loiter(True, expected_seq=15, expected_revision="new")
+    assert len(connection.outgoing) == before
+
+
+def test_item_reached_cannot_refresh_an_expired_current_item(link):
+    from vtol.application.mission.context import MissionContext
+
+    drone, connection, clock = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    initial = drone.get_mission_execution_status()
+    assert MissionContext(drone.status, initial, captured_monotonic_s=clock.now).current_mission_item == 15
+
+    clock.now += drone.status.heartbeat_timeout_s
+    drone._handle_message(heartbeat())
+    drone._handle_message(mavlink2.MAVLink_mission_item_reached_message(14))
+    execution = drone.get_mission_execution_status()
+    assert execution.last_updated_monotonic_s == initial.last_updated_monotonic_s
+    assert execution.last_reached_monotonic_s == clock.now
+    assert execution.last_reached_item_seq == 14
+    assert drone.status.connected
+    assert MissionContext(drone.status, execution, captured_monotonic_s=clock.now).current_mission_item is None
+    assert not drone._mission_item_is_current(15)
+    clock.now += 0.1
+    drone._handle_message(mavlink2.MAVLink_mission_current_message(15))
+    assert drone._mission_item_is_current(15)
+    assert drone.get_mission_execution_status().last_reached_monotonic_s == execution.last_reached_monotonic_s
 
 
 def test_mission_observations_are_invalidated_when_heartbeat_expires(link):
@@ -325,7 +388,24 @@ def test_mission_observations_are_invalidated_when_heartbeat_expires(link):
     clock.now += 4.0
     assert not drone.get_status().connected
     assert drone.get_mission_execution_status().current_item_seq is None
+    assert drone.status.landed_state_timestamp_s is None
     assert drone.status.vtol_state is VtolState.UNKNOWN
+
+
+def test_expired_heartbeat_allows_precision_landing_cleanup(link):
+    drone, connection, clock = link
+    connection.incoming.append(heartbeat())
+    drone.connect()
+    drone._qloiter_throttle_channel = 3
+    drone._yaw_channel = 4
+    clock.now += 4.0
+    assert not drone.get_status().connected
+
+    drone.release_qloiter_altitude()
+    drone.release_yaw_control()
+    assert drone._qloiter_throttle_channel is None
+    assert drone._yaw_channel is None
+    assert all(message.get_type() != "RC_CHANNELS_OVERRIDE" for message in connection.outgoing)
 
 
 def test_close_resets_mission_execution_status(link):

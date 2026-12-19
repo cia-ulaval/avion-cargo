@@ -2,30 +2,50 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import Protocol
 
 from loguru import logger
 
-from shared.application.state_machine import StateMachine
 from vtol.application.mission.context import MissionContext
 from vtol.application.mission.decisions import MissionProgress
-from vtol.application.mission.states import IdleState
+
+
+class MissionCycle(Protocol):
+    """A profile selected at composition time and driven serially by the orchestrator."""
+
+    @property
+    def current_state_name(self) -> str: ...
+
+    async def step(self, snapshot: MissionContext) -> MissionProgress: ...
+
+    async def close(self) -> None: ...
 
 
 class MissionOrchestrator:
     """Drive the VTOL mission state machine from current observation snapshots."""
 
-    def __init__(self, context_provider: Callable[[], MissionContext]):
+    def __init__(self, context_provider: Callable[[], MissionContext], cycle: MissionCycle):
         self._context_provider = context_provider
-        self._machine: StateMachine[MissionContext, MissionProgress] = StateMachine(IdleState())
+        self._cycle = cycle
+        self._closed = False
+        self._stepping = False
         self._last_progress: MissionProgress | None = None
 
     @property
     def current_state_name(self) -> str:
-        return self._machine.current_state_name
+        return self._cycle.current_state_name
 
     async def step(self, context: MissionContext | None = None) -> MissionProgress:
-        snapshot = self._context_provider() if context is None else context
-        progress = await self._machine.exec(snapshot)
+        if self._closed:
+            raise RuntimeError("Mission cycle is closed")
+        if self._stepping:
+            raise RuntimeError("Mission step already in progress")
+        self._stepping = True
+        try:
+            snapshot = self._context_provider() if context is None else context
+            progress = await self._cycle.step(snapshot)
+        finally:
+            self._stepping = False
         if progress != self._last_progress:
             logger.info(
                 "Mission progress: {} (section={}, description={})",
@@ -51,4 +71,12 @@ class MissionOrchestrator:
                 except asyncio.TimeoutError:
                     pass
         finally:
-            await self._machine.close(self._context_provider())
+            await self.close()
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        if self._stepping:
+            raise RuntimeError("Cannot close the mission during a step")
+        self._closed = True
+        await self._cycle.close()
