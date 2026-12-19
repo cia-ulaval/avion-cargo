@@ -123,20 +123,10 @@ def test_entrypoint_ui_launchers_use_the_shared_tauri_scaffold(tmp_path):
     tauri = shared_ui / "node_modules" / ".bin" / "tauri"
     tauri.parent.mkdir(parents=True)
     tauri.write_text(
-        " ".join(
-            [
-                "#!/usr/bin/env bash\nprintf",
-                '"cwd=%s\\napp=%s\\n"',
-                '"$PWD"',
-                '"$AVION_UI_APP_DIR"',
-                ">",
-                '"$TAURI_CALL_LOG"\nprintf',
-                '"%s\\n"',
-                '"$@"',
-                ">>",
-                '"$TAURI_CALL_LOG"\n',
-            ]
-        ),
+        script="""#!/usr/bin/env bash
+printf 'cwd=%s\\napp=%s\\n' "$PWD" "$AVION_UI_APP_DIR" > "$TAURI_CALL_LOG"
+printf '%s\\n' "$@" >> "$TAURI_CALL_LOG"
+""",
         encoding="utf-8",
     )
     tauri.chmod(0o755)
