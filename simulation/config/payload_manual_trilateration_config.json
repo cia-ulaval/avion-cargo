@@ -1,0 +1,96 @@
+{
+  "payload_id": "payload-1",
+  "uart_device": "/tmp/payload-anchor",
+  "controller_peer_id": 2,
+  "ranging": {
+    "anchor_by_target_id": {
+      "3": "plane-anchor-front-left",
+      "4": "plane-anchor-front-right",
+      "5": "plane-anchor-back"
+    }
+  },
+  "wheels": [
+    {
+      "x": 0.0675499815,
+      "y": 0.039,
+      "yaw": 5.23598775638,
+      "max_surface_velocity": 0.2,
+      "radius": 0.027,
+      "driver": {
+        "type": "gazebo",
+        "topic": "/model/payload/joint/wheel_0_joint/cmd_vel"
+      }
+    },
+    {
+      "x": -0.0675499815,
+      "y": 0.039,
+      "yaw": 1.04719755321,
+      "radius": 0.027,
+      "max_surface_velocity": 0.2,
+      "driver": {
+        "type": "gazebo",
+        "topic": "/model/payload/joint/wheel_1_joint/cmd_vel"
+      }
+    },
+    {
+      "x": 0.0,
+      "y": -0.078,
+      "yaw": 3.14159265359,
+      "max_surface_velocity": 0.2,
+      "radius": 0.027,
+      "driver": {
+        "type": "gazebo",
+        "topic": "/model/payload/joint/wheel_2_joint/cmd_vel"
+      }
+    }
+  ],
+  "state_estimation": {
+    "geometry": {
+      "chassis_origin_z_in_vtol_frame_m": -0.15,
+      "tag_offset_in_chassis_frame_m": [
+        0.012,
+        -0.006,
+        0.09
+      ],
+      "anchors_in_vtol_frame_m": {
+        "plane-anchor-front-left": [
+          0.0,
+          0.3,
+          -0.1
+        ],
+        "plane-anchor-front-right": [
+          0.0,
+          -0.3,
+          -0.1
+        ],
+        "plane-anchor-back": [
+          0.2,
+          0.0,
+          -0.07
+        ]
+      }
+    },
+    "ekf": {
+      "range_std_m": 0.03,
+      "acceleration_noise_std_m_s2": 0.1,
+      "initial_velocity_std_m_s": 0.5,
+      "max_range_age_us": 250000,
+      "initialization_window_us": 250000,
+      "max_initialization_residual_m": 0.12,
+      "outlier_gate_sigma": 5.0,
+      "motion": {
+        "body_velocity_model_std_m_s": 0.1,
+        "angular_acceleration_noise_std_rad_s2": 0.7,
+        "initial_yaw_rate_std_rad_s": 0.5,
+        "minimum_translation_observability_chi2": 11.83
+      }
+    },
+    "bias_bounds": {
+      "position_bias_bound_m": [
+        0.02,
+        0.02
+      ],
+      "yaw_bias_bound_rad": 3.141592653589793
+    }
+  }
+}

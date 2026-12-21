@@ -20,7 +20,7 @@ services:
     stdin_open: true
     tty: true
     working_dir: /workspace/avion-cargo
-    command: ["/usr/local/bin/container-start.sh"]
+    command: ["/workspace/avion-cargo/docker/container-start.sh"]
     depends_on:
       permissions:
         condition: service_completed_successfully
