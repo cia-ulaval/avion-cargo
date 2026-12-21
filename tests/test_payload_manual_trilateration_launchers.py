@@ -346,3 +346,21 @@ def test_entrypoint_ui_keeps_vue_and_rust_code_separate_but_shares_build_scaffol
     assert base_config["build"]["frontendDist"] == "../../../shared/ui/dist"
     assert base_config["build"]["beforeDevCommand"] == "npm --prefix ../../shared/ui run dev"
     assert (shared_ui / "merge-tauri-config.py").is_file()
+
+
+def test_trilateration_ui_uses_es2020_compatible_string_operations():
+    app = (
+        REPO_ROOT
+        / "src"
+        / "payload_manual_trilateration"
+        / "ui"
+        / "src"
+        / "App.vue"
+    ).read_text(encoding="utf-8")
+    shared_tsconfig = json.loads(
+        (REPO_ROOT / "src" / "shared" / "ui" / "tsconfig.json").read_text(encoding="utf-8")
+    )
+
+    assert shared_tsconfig["compilerOptions"]["target"] == "ES2020"
+    assert "replaceAll(" not in app
+    assert "state.replace(/_/g, ' ')" in app

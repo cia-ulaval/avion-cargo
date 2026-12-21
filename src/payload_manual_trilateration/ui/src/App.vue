@@ -123,7 +123,7 @@ const positioningStatusLabel = computed(() => {
   if (state === 'waiting_for_fresh_initial_ranges') return `Waiting for recent ranges (${count}/3)`;
   if (state === 'initialization_geometry_or_residual_rejected') return 'Initial geometry rejected · reacquiring';
   if (state === 'waiting_for_fresh_ranges') return 'Estimate stale · reinitializing';
-  if (state && state !== 'tracking') return state.replaceAll('_', ' ');
+  if (state && state !== 'tracking') return state.replace(/_/g, ' ');
   if (!positioning.value) return 'Waiting for range telemetry';
   if (positioningStale.value) return 'Telemetry stale';
   if (positioning.value && !positioning.value.state_estimate) return 'Tag tracking · chassis orientation unavailable';
