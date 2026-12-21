@@ -35,7 +35,11 @@ class ManualPayloadControlConfiguration(PayloadRuntimeConfigurationValidation):
 
     @classmethod
     def from_file(cls, path: str | Path) -> "ManualPayloadControlConfiguration":
-        raw, common_fields = parse_payload_runtime_fields(path)
+        raw, common_fields = parse_payload_runtime_fields(
+            path,
+            ranging_section="ranging",
+            anchor_mapping_key="anchor_by_target_id",
+        )
         config = cls(**common_fields, controller_peer_id=raw.get("controller_peer_id"))
         config.validate()
         return config
@@ -46,17 +50,41 @@ class ManualPayloadControlConfiguration(PayloadRuntimeConfigurationValidation):
 
 
 @dataclass(frozen=True, slots=True)
-class SensorOffsetsConfiguration:
-    """Physical sensor offsets expressed in the VTOL gravity-aligned frame."""
+class PositioningGeometryConfiguration:
+    """Payload and ranging-reference geometry in the VTOL frame."""
 
-    anchors_by_id: dict[str, Position]
-    payload_to_tag_offset_m: tuple[float, float, float]
+    anchor_positions_by_id: dict[str, Position]
+    tag_offset_in_chassis_frame_m: tuple[float, float, float]
     tag_height_m: float
 
 
 @dataclass(frozen=True, slots=True)
+class StateEstimateBiasBoundsConfiguration:
+    """Explicit bounds on systematic error in the published chassis state."""
+
+    position_bias_bound_m: tuple[float, float]
+    yaw_bias_bound_rad: float
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> "StateEstimateBiasBoundsConfiguration":
+        section = "state_estimation.bias_bounds"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{section} must be an object with explicit bias bounds")
+
+        position = raw.get("position_bias_bound_m")
+        if not isinstance(position, (list, tuple)) or len(position) != 2:
+            raise ValueError(f"{section}.position_bias_bound_m must contain x and y bounds")
+        position_bounds = tuple(
+            _non_negative_float(value, f"{section}.position_bias_bound_m[{index}]")
+            for index, value in enumerate(position)
+        )
+        yaw_bound = _non_negative_float(raw.get("yaw_bias_bound_rad"), f"{section}.yaw_bias_bound_rad")
+        return cls(position_bias_bound_m=position_bounds, yaw_bias_bound_rad=yaw_bound)
+
+
+@dataclass(frozen=True, slots=True)
 class RangeMotionEskfConfiguration:
-    """Tuning parameters for joint UWB and translation-motion estimation."""
+    """Tuning parameters for joint range and translation-motion estimation."""
 
     range_std_m: float
     acceleration_noise_std_m_s2: float
@@ -73,33 +101,47 @@ class RangeMotionEskfConfiguration:
     @classmethod
     def from_mapping(cls, raw: Any) -> "RangeMotionEskfConfiguration":
         if not isinstance(raw, dict):
-            raise ValueError("ekf must be an object")
+            raise ValueError("state_estimation.ekf must be an object")
 
         motion = raw.get("motion", {})
         if not isinstance(motion, dict):
-            raise ValueError("ekf.motion must be an object")
+            raise ValueError("state_estimation.ekf.motion must be an object")
 
         return cls(
-            range_std_m=_positive_float(raw, "range_std_m", section="ekf", default=0.02),
-            acceleration_noise_std_m_s2=_positive_float(raw, "acceleration_noise_std_m_s2", section="ekf", default=0.7),
-            initial_velocity_std_m_s=_positive_float(raw, "initial_velocity_std_m_s", section="ekf", default=0.5),
-            max_range_age_us=_positive_integer(raw, "max_range_age_us", section="ekf", default=250_000),
-            initialization_window_us=_positive_integer(raw, "initialization_window_us", section="ekf", default=250_000),
-            max_initialization_residual_m=_positive_float(
-                raw, "max_initialization_residual_m", section="ekf", default=0.12
+            range_std_m=_positive_float(raw, "range_std_m", section="state_estimation.ekf", default=0.02),
+            acceleration_noise_std_m_s2=_positive_float(
+                raw, "acceleration_noise_std_m_s2", section="state_estimation.ekf", default=0.7
             ),
-            outlier_gate_sigma=_positive_float(raw, "outlier_gate_sigma", section="ekf", default=5.0),
+            initial_velocity_std_m_s=_positive_float(
+                raw, "initial_velocity_std_m_s", section="state_estimation.ekf", default=0.5
+            ),
+            max_range_age_us=_positive_integer(
+                raw, "max_range_age_us", section="state_estimation.ekf", default=250_000
+            ),
+            initialization_window_us=_positive_integer(
+                raw, "initialization_window_us", section="state_estimation.ekf", default=250_000
+            ),
+            max_initialization_residual_m=_positive_float(
+                raw, "max_initialization_residual_m", section="state_estimation.ekf", default=0.12
+            ),
+            outlier_gate_sigma=_positive_float(raw, "outlier_gate_sigma", section="state_estimation.ekf", default=5.0),
             body_velocity_model_std_m_s=_positive_float(
-                motion, "body_velocity_model_std_m_s", section="ekf.motion", default=0.05
+                motion, "body_velocity_model_std_m_s", section="state_estimation.ekf.motion", default=0.05
             ),
             angular_acceleration_noise_std_rad_s2=_positive_float(
-                motion, "angular_acceleration_noise_std_rad_s2", section="ekf.motion", default=0.7
+                motion,
+                "angular_acceleration_noise_std_rad_s2",
+                section="state_estimation.ekf.motion",
+                default=0.7,
             ),
             initial_yaw_rate_std_rad_s=_positive_float(
-                motion, "initial_yaw_rate_std_rad_s", section="ekf.motion", default=0.5
+                motion, "initial_yaw_rate_std_rad_s", section="state_estimation.ekf.motion", default=0.5
             ),
             minimum_translation_observability_chi2=_positive_float(
-                motion, "minimum_translation_observability_chi2", section="ekf.motion", default=11.83
+                motion,
+                "minimum_translation_observability_chi2",
+                section="state_estimation.ekf.motion",
+                default=11.83,
             ),
         )
 
@@ -121,10 +163,18 @@ class RangeMotionEskfConfiguration:
 
 
 @dataclass(frozen=True, slots=True)
+class StateEstimationConfiguration:
+    """Configuration owned by the payload state-estimation subsystem."""
+
+    geometry: PositioningGeometryConfiguration
+    ekf: RangeMotionEskfConfiguration
+    bias_bounds: StateEstimateBiasBoundsConfiguration
+
+
+@dataclass(frozen=True, slots=True)
 class ManualPayloadTrilaterationConfiguration:
     manual: ManualPayloadControlConfiguration
-    sensor_offsets: SensorOffsetsConfiguration
-    ekf: RangeMotionEskfConfiguration
+    state_estimation: StateEstimationConfiguration
 
     @classmethod
     def from_file(cls, path: str | Path) -> "ManualPayloadTrilaterationConfiguration":
@@ -133,41 +183,52 @@ class ManualPayloadTrilaterationConfiguration:
             raise ValueError("configuration root must be an object")
 
         manual = ManualPayloadControlConfiguration.from_file(path)
-        sensor_offsets = _parse_sensor_offsets(document.get("sensor_offsets"))
-        expected_anchor_ids = set(manual.anchor_id_by_target_id.values())
-        if set(sensor_offsets.anchors_by_id) != expected_anchor_ids:
-            raise ValueError(
-                "sensor_offsets.anchor_positions_in_vtol_frame_m IDs "
-                "must exactly match uwb.anchor_id_by_target_id values"
-            )
-        ekf = RangeMotionEskfConfiguration.from_mapping(document.get("ekf"))
+        state_estimation_raw = document.get("state_estimation")
+        if not isinstance(state_estimation_raw, dict):
+            raise ValueError("state_estimation must be an object")
 
-        config = cls(manual=manual, sensor_offsets=sensor_offsets, ekf=ekf)
+        geometry = _parse_geometry(state_estimation_raw.get("geometry"))
+        expected_anchor_ids = set(manual.anchor_id_by_target_id.values())
+        if set(geometry.anchor_positions_by_id) != expected_anchor_ids:
+            raise ValueError(
+                "state_estimation.geometry.anchors_in_vtol_frame_m IDs "
+                "must exactly match ranging.anchor_by_target_id values"
+            )
+
+        ekf = RangeMotionEskfConfiguration.from_mapping(state_estimation_raw.get("ekf"))
+        bias_bounds = StateEstimateBiasBoundsConfiguration.from_mapping(state_estimation_raw.get("bias_bounds"))
+        state_estimation = StateEstimationConfiguration(
+            geometry=geometry,
+            ekf=ekf,
+            bias_bounds=bias_bounds,
+        )
+        config = cls(manual=manual, state_estimation=state_estimation)
+
         # Validate anchor observability and all filter parameters at startup.
         RangeMotionErrorStateKalmanFilter(
-            config.sensor_offsets.anchors_by_id,
-            tag_height_m=config.sensor_offsets.tag_height_m,
-            payload_to_tag_offset_xy_m=config.sensor_offsets.payload_to_tag_offset_m[:2],
-            **config.ekf.filter_kwargs(),
+            config.state_estimation.geometry.anchor_positions_by_id,
+            tag_height_m=config.state_estimation.geometry.tag_height_m,
+            payload_to_tag_offset_xy_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m[:2],
+            **config.state_estimation.ekf.filter_kwargs(),
         )
         return config
 
 
-def _parse_sensor_offsets(raw: Any) -> SensorOffsetsConfiguration:
+def _parse_geometry(raw: Any) -> PositioningGeometryConfiguration:
     if not isinstance(raw, dict):
-        raise ValueError("sensor_offsets must be an object")
+        raise ValueError("state_estimation.geometry must be an object")
 
-    payload_to_tag_offset = _finite_offset_vector(
-        raw.get("payload_to_tag_offset_m"),
-        "sensor_offsets.payload_to_tag_offset_m",
+    tag_offset = _finite_offset_vector(
+        raw.get("tag_offset_in_chassis_frame_m"),
+        "state_estimation.geometry.tag_offset_in_chassis_frame_m",
     )
-    chassis_z = raw.get("payload_chassis_origin_z_in_vtol_frame_m")
+    chassis_z = raw.get("chassis_origin_z_in_vtol_frame_m")
     if isinstance(chassis_z, bool) or not isinstance(chassis_z, (int, float)) or not math.isfinite(chassis_z):
-        raise ValueError("sensor_offsets.payload_chassis_origin_z_in_vtol_frame_m must be finite numeric height")
+        raise ValueError("state_estimation.geometry.chassis_origin_z_in_vtol_frame_m " "must be finite numeric height")
 
-    anchors_raw = raw.get("anchor_positions_in_vtol_frame_m")
+    anchors_raw = raw.get("anchors_in_vtol_frame_m")
     if not isinstance(anchors_raw, dict) or len(anchors_raw) < 3:
-        raise ValueError("sensor_offsets.anchor_positions_in_vtol_frame_m " "must define at least three anchors")
+        raise ValueError("state_estimation.geometry.anchors_in_vtol_frame_m " "must define at least three anchors")
 
     anchors: dict[str, Position] = {}
     for anchor_id, value in anchors_raw.items():
@@ -175,17 +236,17 @@ def _parse_sensor_offsets(raw: Any) -> SensorOffsetsConfiguration:
             raise ValueError("anchor IDs must be non-empty strings")
         x, y, z = _finite_offset_vector(
             value,
-            f"sensor_offsets.anchor_positions_in_vtol_frame_m.{anchor_id}",
+            f"state_estimation.geometry.anchors_in_vtol_frame_m.{anchor_id}",
         )
         anchors[anchor_id] = Position(x, y, z)
 
-    tag_height = float(chassis_z) + payload_to_tag_offset[2]
+    tag_height = float(chassis_z) + tag_offset[2]
     if not math.isfinite(tag_height):
         raise ValueError("derived tag height must be finite")
 
-    return SensorOffsetsConfiguration(
-        anchors_by_id=anchors,
-        payload_to_tag_offset_m=payload_to_tag_offset,
+    return PositioningGeometryConfiguration(
+        anchor_positions_by_id=anchors,
+        tag_offset_in_chassis_frame_m=tag_offset,
         tag_height_m=tag_height,
     )
 
@@ -199,6 +260,12 @@ def _finite_offset_vector(value: Any, name: str) -> tuple[float, float, float]:
     ):
         raise ValueError(f"{name} must contain three finite numeric coordinates")
     return tuple(float(component) for component in value)
+
+
+def _non_negative_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} must be finite and non-negative")
+    return float(value)
 
 
 def _positive_float(

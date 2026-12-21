@@ -349,17 +349,8 @@ def test_entrypoint_ui_keeps_vue_and_rust_code_separate_but_shares_build_scaffol
 
 
 def test_trilateration_ui_uses_es2020_compatible_string_operations():
-    app = (
-        REPO_ROOT
-        / "src"
-        / "payload_manual_trilateration"
-        / "ui"
-        / "src"
-        / "App.vue"
-    ).read_text(encoding="utf-8")
-    shared_tsconfig = json.loads(
-        (REPO_ROOT / "src" / "shared" / "ui" / "tsconfig.json").read_text(encoding="utf-8")
-    )
+    app = (REPO_ROOT / "src" / "payload_manual_trilateration" / "ui" / "src" / "App.vue").read_text(encoding="utf-8")
+    shared_tsconfig = json.loads((REPO_ROOT / "src" / "shared" / "ui" / "tsconfig.json").read_text(encoding="utf-8"))
 
     assert shared_tsconfig["compilerOptions"]["target"] == "ES2020"
     assert "replaceAll(" not in app

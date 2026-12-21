@@ -38,6 +38,8 @@ def _make_runtime():
         payload_to_tag_offset_m=TAG_TO_CHASSIS_OFFSET,
         tag_height_m=TAG_HEIGHT_M,
         max_range_age_us=250_000,
+        position_bias_bound_m=(0.02, 0.02),
+        yaw_bias_bound_rad=math.pi,
     )
     return runtime, estimator
 
@@ -102,6 +104,8 @@ def test_joint_fusion_publishes_chassis_state_and_full_transformed_covariance():
     assert state.yaw_rad == pytest.approx(true_yaw, abs=0.3)
     assert estimator.motion_update_count >= 5
     assert state.published_at_monotonic_ns > 0
+    assert state.position_bias_bound_m == pytest.approx((0.02, 0.02))
+    assert state.yaw_bias_bound_rad == pytest.approx(math.pi)
 
     tag_state = estimator.state_vector
     assert tag_state is not None

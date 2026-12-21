@@ -53,6 +53,8 @@ class RangeMotionPositioningRuntime:
         payload_to_tag_offset_m: tuple[float, float, float],
         tag_height_m: float,
         max_range_age_us: int,
+        position_bias_bound_m: tuple[float, float],
+        yaw_bias_bound_rad: float,
     ) -> None:
         if len(payload_to_tag_offset_m) != 3 or not all(math.isfinite(v) for v in payload_to_tag_offset_m):
             raise ValueError("payload_to_tag_offset_m must contain three finite values")
@@ -60,10 +62,31 @@ class RangeMotionPositioningRuntime:
             raise ValueError("tag_height_m must be finite")
         if isinstance(max_range_age_us, bool) or not isinstance(max_range_age_us, int) or max_range_age_us <= 0:
             raise ValueError("max_range_age_us must be a positive integer")
+        if (
+            not isinstance(position_bias_bound_m, tuple)
+            or len(position_bias_bound_m) != 2
+            or any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0.0
+                for value in position_bias_bound_m
+            )
+        ):
+            raise ValueError("position_bias_bound_m must contain two finite non-negative values")
+        if (
+            isinstance(yaw_bias_bound_rad, bool)
+            or not isinstance(yaw_bias_bound_rad, (int, float))
+            or not math.isfinite(yaw_bias_bound_rad)
+            or yaw_bias_bound_rad < 0.0
+        ):
+            raise ValueError("yaw_bias_bound_rad must be finite and non-negative")
         self._estimator = estimator
         self._offset = tuple(float(value) for value in payload_to_tag_offset_m)
         self._tag_height_m = float(tag_height_m)
         self._max_range_age_us = max_range_age_us
+        self._position_bias_bound_m = tuple(float(value) for value in position_bias_bound_m)
+        self._yaw_bias_bound_rad = float(yaw_bias_bound_rad)
         self._latest: PositionEstimate | None = None
         self._last_event_sequence: int | None = None
         self._latest_state: PayloadPlanarStateEstimate | None = None
@@ -189,6 +212,8 @@ class RangeMotionPositioningRuntime:
             yaw_rad=float(yaw),
             yaw_rate_rad_s=float(yaw_rate),
             covariance=covariance6,
+            position_bias_bound_m=self._position_bias_bound_m,
+            yaw_bias_bound_rad=self._yaw_bias_bound_rad,
             quality=quality,
         )
 

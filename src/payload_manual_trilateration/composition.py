@@ -147,16 +147,18 @@ def build_manual_control_application(
             actuators,
         )
         positioning_estimator = RangeMotionErrorStateKalmanFilter(
-            config.sensor_offsets.anchors_by_id,
-            tag_height_m=config.sensor_offsets.tag_height_m,
-            payload_to_tag_offset_xy_m=config.sensor_offsets.payload_to_tag_offset_m[:2],
-            **config.ekf.filter_kwargs(),
+            config.state_estimation.geometry.anchor_positions_by_id,
+            tag_height_m=config.state_estimation.geometry.tag_height_m,
+            payload_to_tag_offset_xy_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m[:2],
+            **config.state_estimation.ekf.filter_kwargs(),
         )
         positioning_runtime = RangeMotionPositioningRuntime(
             positioning_estimator,
-            payload_to_tag_offset_m=config.sensor_offsets.payload_to_tag_offset_m,
-            tag_height_m=config.sensor_offsets.tag_height_m,
-            max_range_age_us=config.ekf.max_range_age_us,
+            payload_to_tag_offset_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m,
+            tag_height_m=config.state_estimation.geometry.tag_height_m,
+            max_range_age_us=config.state_estimation.ekf.max_range_age_us,
+            position_bias_bound_m=config.state_estimation.bias_bounds.position_bias_bound_m,
+            yaw_bias_bound_rad=config.state_estimation.bias_bounds.yaw_bias_bound_rad,
         )
 
         runtime = ManualControlRuntime(

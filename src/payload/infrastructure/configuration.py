@@ -125,8 +125,13 @@ def _parse_motor_driver_configuration(
     )
 
 
-def parse_payload_runtime_fields(path: str | Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Parse common hardware and UWB settings from a payload configuration."""
+def parse_payload_runtime_fields(
+    path: str | Path,
+    *,
+    ranging_section: str = "uwb",
+    anchor_mapping_key: str = "anchor_id_by_target_id",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Parse common hardware and range-source settings from a payload configuration."""
     with Path(path).open("r", encoding="utf-8") as stream:
         raw = json.load(stream)
 
@@ -175,37 +180,37 @@ def parse_payload_runtime_fields(path: str | Path) -> tuple[dict[str, Any], dict
             )
         )
 
-    uwb = raw.get("uwb")
-    if not isinstance(uwb, dict):
-        raise ValueError("payload configuration requires an 'uwb' object")
+    ranging = raw.get(ranging_section)
+    if not isinstance(ranging, dict):
+        raise ValueError(f"payload configuration requires a '{ranging_section}' object")
 
-    mapping = uwb.get("anchor_id_by_target_id")
+    mapping = ranging.get(anchor_mapping_key)
     if not isinstance(mapping, dict) or not mapping:
-        raise ValueError("uwb.anchor_id_by_target_id must be a non-empty object")
+        raise ValueError(f"{ranging_section}.{anchor_mapping_key} must be a non-empty object")
 
     try:
         converted = [(int(target_id), anchor_id) for target_id, anchor_id in mapping.items()]
     except (TypeError, ValueError) as exc:
-        raise ValueError("UWB target IDs in anchor_id_by_target_id must be integers") from exc
+        raise ValueError(f"range target IDs in {anchor_mapping_key} must be integers") from exc
 
     anchor_mapping = dict(converted)
     if len(anchor_mapping) != len(converted):
         raise ValueError("UWB target IDs must be unique after integer conversion")
 
-    raw_target_ids = uwb.get("target_ids")
+    raw_target_ids = ranging.get("target_ids")
     if raw_target_ids is not None and not isinstance(raw_target_ids, list):
-        raise ValueError("uwb.target_ids must be a list")
+        raise ValueError(f"{ranging_section}.target_ids must be a list")
 
     common_fields = {
         "payload_id": raw.get("payload_id"),
         "uart_device": raw.get("uart_device"),
         "anchor_id_by_target_id": anchor_mapping,
         "wheels": tuple(wheels),
-        "uwb_role": uwb.get("role"),
+        "uwb_role": ranging.get("role"),
         "uwb_target_ids_override": tuple(raw_target_ids) if raw_target_ids is not None else None,
-        "uwb_period_ms": uwb.get("period_ms"),
-        "uwb_timeout_ms": uwb.get("timeout_ms"),
-        "uwb_retries": uwb.get("retries"),
+        "uwb_period_ms": ranging.get("period_ms"),
+        "uwb_timeout_ms": ranging.get("timeout_ms"),
+        "uwb_retries": ranging.get("retries"),
         "baudrate": raw.get("baudrate", 460800),
         "ready_timeout_s": raw.get("ready_timeout_s", 10.0),
     }

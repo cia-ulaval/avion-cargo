@@ -15,18 +15,19 @@ def test_configuration_uses_vtol_gravity_aligned_frame_geometry():
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
 
-    assert set(document["sensor_offsets"]) == {
-        "payload_chassis_origin_z_in_vtol_frame_m",
-        "payload_to_tag_offset_m",
-        "anchor_positions_in_vtol_frame_m",
+    assert set(document["ranging"]) == {"anchor_by_target_id"}
+    assert set(document["state_estimation"]["geometry"]) == {
+        "chassis_origin_z_in_vtol_frame_m",
+        "tag_offset_in_chassis_frame_m",
+        "anchors_in_vtol_frame_m",
     }
-    assert config.sensor_offsets.payload_to_tag_offset_m == pytest.approx((0.012, -0.006, 0.09))
-    assert config.sensor_offsets.tag_height_m == pytest.approx(-0.06)
-    front_left = config.sensor_offsets.anchors_by_id["plane-anchor-front-left"]
+    assert config.state_estimation.geometry.tag_offset_in_chassis_frame_m == pytest.approx((0.012, -0.006, 0.09))
+    assert config.state_estimation.geometry.tag_height_m == pytest.approx(-0.06)
+    front_left = config.state_estimation.geometry.anchor_positions_by_id["plane-anchor-front-left"]
     assert (front_left.x, front_left.y, front_left.z) == pytest.approx((0.0, 0.3, -0.1))
-    front_right = config.sensor_offsets.anchors_by_id["plane-anchor-front-right"]
+    front_right = config.state_estimation.geometry.anchor_positions_by_id["plane-anchor-front-right"]
     assert (front_right.x, front_right.y, front_right.z) == pytest.approx((0.0, -0.3, -0.1))
-    back = config.sensor_offsets.anchors_by_id["plane-anchor-back"]
+    back = config.state_estimation.geometry.anchor_positions_by_id["plane-anchor-back"]
     assert (back.x, back.y, back.z) == pytest.approx((0.2, 0.0, -0.07))
     assert config.manual.uwb_target_ids_override is None
     assert "targets" not in config.manual.uwb_overrides
@@ -48,11 +49,11 @@ def test_payload_uwb_target_list_is_owned_by_the_sdf():
     assert "targets" not in config.manual.uwb_overrides
 
 
-def test_configuration_keeps_ekf_tuning_separate_from_sensor_offsets():
+def test_configuration_groups_state_estimation_concerns():
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
 
-    assert set(document["ekf"]) == {
+    assert set(document["state_estimation"]["ekf"]) == {
         "range_std_m",
         "acceleration_noise_std_m_s2",
         "initial_velocity_std_m_s",
@@ -62,51 +63,65 @@ def test_configuration_keeps_ekf_tuning_separate_from_sensor_offsets():
         "outlier_gate_sigma",
         "motion",
     }
-    assert set(document["ekf"]["motion"]) == {
+    assert set(document["state_estimation"]["ekf"]["motion"]) == {
         "body_velocity_model_std_m_s",
         "angular_acceleration_noise_std_rad_s2",
         "initial_yaw_rate_std_rad_s",
         "minimum_translation_observability_chi2",
     }
-    assert not set(document["ekf"]).intersection(document["sensor_offsets"])
-    assert config.ekf.range_std_m == pytest.approx(0.03)
-    assert config.ekf.acceleration_noise_std_m_s2 == pytest.approx(0.1)
-    assert config.ekf.initial_velocity_std_m_s == pytest.approx(0.5)
-    assert config.ekf.max_range_age_us == 250_000
-    assert config.ekf.initialization_window_us == 250_000
-    assert config.ekf.max_initialization_residual_m == pytest.approx(0.12)
-    assert config.ekf.outlier_gate_sigma == pytest.approx(5.0)
-    assert config.ekf.body_velocity_model_std_m_s == pytest.approx(0.1)
-    assert config.ekf.angular_acceleration_noise_std_rad_s2 == pytest.approx(0.7)
-    assert config.ekf.initial_yaw_rate_std_rad_s == pytest.approx(0.5)
-    assert config.ekf.minimum_translation_observability_chi2 == pytest.approx(11.83)
+    assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
+    assert config.state_estimation.ekf.range_std_m == pytest.approx(0.03)
+    assert config.state_estimation.ekf.acceleration_noise_std_m_s2 == pytest.approx(0.1)
+    assert config.state_estimation.ekf.initial_velocity_std_m_s == pytest.approx(0.5)
+    assert config.state_estimation.ekf.max_range_age_us == 250_000
+    assert config.state_estimation.ekf.initialization_window_us == 250_000
+    assert config.state_estimation.ekf.max_initialization_residual_m == pytest.approx(0.12)
+    assert config.state_estimation.ekf.outlier_gate_sigma == pytest.approx(5.0)
+    assert config.state_estimation.ekf.body_velocity_model_std_m_s == pytest.approx(0.1)
+    assert config.state_estimation.ekf.angular_acceleration_noise_std_rad_s2 == pytest.approx(0.7)
+    assert config.state_estimation.ekf.initial_yaw_rate_std_rad_s == pytest.approx(0.5)
+    assert config.state_estimation.ekf.minimum_translation_observability_chi2 == pytest.approx(11.83)
 
 
-def test_configuration_reports_invalid_ekf_values_in_ekf_section(tmp_path):
+def test_configuration_reports_invalid_ekf_values_with_full_section_path(tmp_path):
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    document["ekf"]["acceleration_noise_std_m_s2"] = 0.0
+    document["state_estimation"]["ekf"]["acceleration_noise_std_m_s2"] = 0.0
     path = tmp_path / "bad-ekf-config.json"
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    with pytest.raises(ValueError, match=r"ekf\.acceleration_noise_std_m_s2"):
+    with pytest.raises(ValueError, match=r"state_estimation\.ekf\.acceleration_noise_std_m_s2"):
         ManualPayloadTrilaterationConfiguration.from_file(path)
 
 
-def test_configuration_rejects_payload_to_tag_offset_that_is_not_a_3d_vector(tmp_path):
+def test_configuration_requires_state_estimation_section(tmp_path):
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    document["sensor_offsets"]["payload_to_tag_offset_m"] = [0.012, -0.006]
+    del document["state_estimation"]
+    path = tmp_path / "missing-state-estimation.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="state_estimation must be an object"):
+        ManualPayloadTrilaterationConfiguration.from_file(path)
+
+
+def test_configuration_rejects_tag_offset_that_is_not_a_3d_vector(tmp_path):
+    document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    document["state_estimation"]["geometry"]["tag_offset_in_chassis_frame_m"] = [0.012, -0.006]
     path = tmp_path / "bad-payload-offset.json"
     path.write_text(json.dumps(document), encoding="utf-8")
 
     with pytest.raises(
-        ValueError, match=r"sensor_offsets\.payload_to_tag_offset_m must contain exactly three coordinates"
+        ValueError,
+        match=r"state_estimation\.geometry\.tag_offset_in_chassis_frame_m must contain exactly three coordinates",
     ):
         ManualPayloadTrilaterationConfiguration.from_file(path)
 
 
 def test_configuration_rejects_anchor_position_that_is_not_a_3d_vector(tmp_path):
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    document["sensor_offsets"]["anchor_positions_in_vtol_frame_m"]["plane-anchor-back"] = [0.1, 0.2]
+    document["state_estimation"]["geometry"]["anchors_in_vtol_frame_m"]["plane-anchor-back"] = [
+        0.1,
+        0.2,
+    ]
     path = tmp_path / "bad-anchor-position.json"
     path.write_text(json.dumps(document), encoding="utf-8")
 
@@ -116,7 +131,7 @@ def test_configuration_rejects_anchor_position_that_is_not_a_3d_vector(tmp_path)
 
 def test_configuration_rejects_anchor_mapping_that_does_not_match_anchor_positions(tmp_path):
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    document["uwb"]["anchor_id_by_target_id"]["5"] = "unknown-anchor"
+    document["ranging"]["anchor_by_target_id"]["5"] = "unknown-anchor"
     path = tmp_path / "bad-config.json"
     path.write_text(json.dumps(document), encoding="utf-8")
 
@@ -124,7 +139,7 @@ def test_configuration_rejects_anchor_mapping_that_does_not_match_anchor_positio
         ManualPayloadTrilaterationConfiguration.from_file(path)
 
 
-def test_payload_to_tag_offset_matches_the_payload_sdf_link():
+def test_tag_offset_in_chassis_frame_matches_the_payload_sdf_link():
     config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
     payload_sdf = ET.parse(ROOT / "simulation" / "models" / "payload" / "model.sdf").getroot()
     tag_link = payload_sdf.find(".//link[@name='d3k_center_antenna']")
@@ -132,7 +147,7 @@ def test_payload_to_tag_offset_matches_the_payload_sdf_link():
     tag_pose = tag_link.find("pose")
     assert tag_pose is not None
     tag_coordinates = [float(value) for value in (tag_pose.text or "").split()[:3]]
-    assert config.sensor_offsets.payload_to_tag_offset_m == pytest.approx(tag_coordinates)
+    assert config.state_estimation.geometry.tag_offset_in_chassis_frame_m == pytest.approx(tag_coordinates)
 
 
 def test_configured_vtol_frame_positions_match_restored_simulation_sdf():
@@ -171,7 +186,7 @@ def test_configured_vtol_frame_positions_match_restored_simulation_sdf():
         assert model is not None
         world_position = [float(value) for value in (model.findtext("pose") or "").split()[:3]]
         expected_vtol = world_to_vtol(world_position)
-        anchor = config.sensor_offsets.anchors_by_id[anchor_id]
+        anchor = config.state_estimation.geometry.anchor_positions_by_id[anchor_id]
         assert (anchor.x, anchor.y, anchor.z) == pytest.approx(expected_vtol, abs=1e-9)
         assert model.findtext(".//plugin/nvs/uwb/device_id") == str(device_id)
 
@@ -181,6 +196,52 @@ def test_configured_vtol_frame_positions_match_restored_simulation_sdf():
     payload_world_pose = [float(value) for value in (payload_include.findtext("pose") or "").split()[:3]]
     payload_chassis_in_vtol = world_to_vtol(payload_world_pose)
     document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    assert document["sensor_offsets"]["payload_chassis_origin_z_in_vtol_frame_m"] == pytest.approx(
+    assert document["state_estimation"]["geometry"]["chassis_origin_z_in_vtol_frame_m"] == pytest.approx(
         payload_chassis_in_vtol[2]
     )
+
+
+def test_state_estimation_groups_geometry_filter_and_bias_bounds():
+    document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
+
+    assert "geometry" not in document
+    assert "ekf" not in document
+    assert "state_estimate_bias_bounds" not in document
+    assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
+    assert config.state_estimation.bias_bounds.position_bias_bound_m == pytest.approx((0.02, 0.02))
+    # Until a systematic yaw-bias bound is characterized, use the full wrapped-angle bound.
+    assert config.state_estimation.bias_bounds.yaw_bias_bound_rad == pytest.approx(math.pi)
+
+
+def test_zero_bias_bounds_are_valid_when_explicit(tmp_path):
+    document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    document["state_estimation"]["bias_bounds"] = {
+        "position_bias_bound_m": [0.0, 0.0],
+        "yaw_bias_bound_rad": 0.0,
+    }
+    path = tmp_path / "zero-bias-config.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    config = ManualPayloadTrilaterationConfiguration.from_file(path)
+
+    assert config.state_estimation.bias_bounds.position_bias_bound_m == (0.0, 0.0)
+    assert config.state_estimation.bias_bounds.yaw_bias_bound_rad == 0.0
+
+
+def test_bias_bounds_are_required_and_non_negative(tmp_path):
+    document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    del document["state_estimation"]["bias_bounds"]["yaw_bias_bound_rad"]
+    missing_path = tmp_path / "missing-bias-bound.json"
+    missing_path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="state_estimation.bias_bounds.yaw_bias_bound_rad"):
+        ManualPayloadTrilaterationConfiguration.from_file(missing_path)
+
+    document["state_estimation"]["bias_bounds"]["yaw_bias_bound_rad"] = 0.0
+    document["state_estimation"]["bias_bounds"]["position_bias_bound_m"][1] = -0.01
+    negative_path = tmp_path / "negative-bias-bound.json"
+    negative_path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"position_bias_bound_m\[1\].*non-negative"):
+        ManualPayloadTrilaterationConfiguration.from_file(negative_path)
