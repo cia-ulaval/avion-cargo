@@ -93,6 +93,82 @@ def test_poetry_registers_the_independent_trilateration_package_and_entrypoint()
     assert 'run_payload_manual = "payload_manual.main:main"' in pyproject
 
 
+def test_workspace_preparation_links_both_manual_ui_dependencies(tmp_path):
+    root = tmp_path / "workspace"
+    shared_ui = root / "src" / "shared" / "ui"
+    shared_node_modules = shared_ui / "node_modules"
+    shared_node_modules.mkdir(parents=True)
+
+    app_ui_directories = [
+        root / "src" / "payload_manual" / "ui",
+        root / "src" / "payload_manual_trilateration" / "ui",
+    ]
+    for app_ui in app_ui_directories:
+        app_ui.mkdir(parents=True)
+
+    helper = REPO_ROOT / "src" / "shared" / "ui" / "link-app-node-modules.sh"
+    result = subprocess.run(
+        [
+            str(helper),
+            str(root),
+            "src/payload_manual/ui",
+            "src/payload_manual_trilateration/ui",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    for app_ui in app_ui_directories:
+        link = app_ui / "node_modules"
+        assert link.is_symlink()
+        assert link.resolve() == shared_node_modules.resolve()
+
+    # Preparation is idempotent when links already point to the shared install.
+    result = subprocess.run(
+        [
+            str(helper),
+            str(root),
+            "src/payload_manual/ui",
+            "src/payload_manual_trilateration/ui",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    prepare_script = (REPO_ROOT / "docker" / "prepare-workspace.sh").read_text(encoding="utf-8")
+    assert '"$UI_ROOT/link-app-node-modules.sh" "$ROOT"' in prepare_script
+    assert "src/payload_manual/ui" in prepare_script
+    assert "src/payload_manual_trilateration/ui" in prepare_script
+
+
+def test_link_helper_does_not_replace_application_local_node_modules(tmp_path):
+    root = tmp_path / "workspace"
+    shared_node_modules = root / "src" / "shared" / "ui" / "node_modules"
+    shared_node_modules.mkdir(parents=True)
+    app_ui = root / "src" / "payload_manual" / "ui"
+    app_ui.mkdir(parents=True)
+    local_node_modules = app_ui / "node_modules"
+    local_node_modules.mkdir()
+    marker = local_node_modules / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            str(REPO_ROOT / "src" / "shared" / "ui" / "link-app-node-modules.sh"),
+            str(root),
+            "src/payload_manual/ui",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 2
+    assert "Refusing to replace application-local node_modules" in result.stderr
+    assert marker.read_text(encoding="utf-8") == "keep"
+
+
 def test_entrypoint_ui_launchers_use_the_shared_tauri_scaffold(tmp_path):
     root = tmp_path / "workspace"
     shared_ui = root / "src" / "shared" / "ui"

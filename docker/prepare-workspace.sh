@@ -40,6 +40,13 @@ if [[ ! -f "$UI_STATE" ]] || [[ "$(cat "$UI_STATE")" != "$UI_HASH" ]] || \
   printf '%s\n' "$UI_HASH" > "$UI_STATE"
 fi
 
+# vue-tsc checks both manual-control applications from the shared tsconfig.
+# Link both source trees to the same dependency installation before either
+# application is built, not only the one selected by its launcher.
+"$UI_ROOT/link-app-node-modules.sh" "$ROOT" \
+  src/payload_manual/ui \
+  src/payload_manual_trilateration/ui
+
 poetry run python - <<'PY'
 import cv2
 import rclpy
