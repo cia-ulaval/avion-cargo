@@ -256,15 +256,16 @@ def plan_dock(
     """
     Plan the docking of the payload that waits at `start`.
 
-    The rear entry is refused when the end of the arc, the most demanding point, or the gate is
-    closer to the edge of the safe zone than the margin (`edge_margin_m`, else the geometry's).
+    The whole rear entry from the end of the arc through the gate to the pickup point must
+    keep the safe zone margin (`edge_margin_m`, else the geometry's).
     A start that is outside the zone by no more than the start tolerance, or inside but too close
     to its edge, begins with a short slow leg straight inward (the plan's return leg), then the
     path is planned from where that leg ends. `other_payload` is the position of the payload that
     stays on the DLZ: the whole way to the pickup point keeps `payload_separation_m` from it.
     """
     margin_m = geometry.edge_margin_m if edge_margin_m is None else edge_margin_m
-    for name, point in (("arc end", geometry.arc_end), ("gate", geometry.gate)):
+    # The safe zone is convex, so the endpoints suffice for each straight leg.
+    for name, point in (("arc end", geometry.arc_end), ("gate", geometry.gate), ("pickup point", geometry.pickup)):
         if zone is not None and zone.clearance_m(point) < margin_m:
             raise PlanningError(
                 "rear_entry_outside_safe_zone", f"The {name} of the rear entry is too close to the safe zone edge."
@@ -273,6 +274,8 @@ def plan_dock(
     leg = [start]
     if zone is not None:
         leg = _inward_leg(start, zone, margin_m, geometry.start_outside_tolerance_m)
+        if len(leg) > 1 and not _segment_clears_disc(start, leg[-1], geometry.disc):
+            raise PlanningError("return_leg_inside_keep_out", "The return leg enters the keep-out disc.")
     transit = plan_around_disc(
         leg[-1], geometry.arc_end, geometry.disc, zone, margin_m, other_payload, geometry.payload_separation_m
     )
@@ -336,10 +339,8 @@ def plan_park(
             "deposit_not_on_axis", "The release point must be on the plane axis, in front of the arc end."
         )
     margin_m = geometry.edge_margin_m if edge_margin_m is None else edge_margin_m
-    if zone is not None and zone.clearance_m(geometry.arc_end) < margin_m:
-        raise PlanningError(
-            "rear_exit_outside_safe_zone", "The end of the rear exit is too close to the safe zone edge."
-        )
+    if zone is not None and min(zone.clearance_m(deposit), zone.clearance_m(geometry.arc_end)) < margin_m:
+        raise PlanningError("rear_exit_outside_safe_zone", "The rear exit is too close to the safe zone edge.")
     exit_leg = _line_points(deposit, geometry.arc_end)
     exit_leg_length_m = deposit.x - geometry.arc_end.x
     onward = plan_around_disc(
