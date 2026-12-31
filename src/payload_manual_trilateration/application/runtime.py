@@ -10,6 +10,8 @@ from loguru import logger
 
 from payload.application.omni_wheel_controller import OmniWheelController
 from payload.domain.body_velocity import BodyVelocity
+from payload.domain.imu.measurements import ImuEvent
+from payload.domain.imu.sensor import ImuSensor
 from payload.domain.positioning.distance_sensor import DistanceSensor
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
 from payload_manual_trilateration.domain.manual_control import ReferenceVelocity
@@ -43,6 +45,8 @@ class PositioningRuntime(Protocol):
 
     def process(self, event: DistanceEvent) -> Any: ...
 
+    def process_imu(self, event: ImuEvent) -> Any: ...
+
     def latest_state(self) -> PayloadPlanarStateEstimate | None: ...
 
 
@@ -56,12 +60,15 @@ class ManualControlRuntime:
         distance_sensor: DistanceSensor,
         limits: ManualControlLimits,
         positioning_runtime: PositioningRuntime | None = None,
+        *,
+        imu_sensor: ImuSensor | None = None,
     ) -> None:
         self._peer = peer
         self._wheel_controller = wheel_controller
         self._distance_sensor = distance_sensor
         self._limits = limits
         self._positioning = positioning_runtime
+        self._imu_sensor = imu_sensor
         self._armed = False
         self._current_setpoint: BodyVelocity | None = None
         self._session_id: str | None = None
@@ -96,11 +103,19 @@ class ManualControlRuntime:
                 await ranging_ready.wait()
                 # events() has been advanced once and has installed its D3K
                 # subscription before the firmware schedule is started.
+                imu_task = None
+                if self._imu_sensor is not None:
+                    await self._imu_sensor.start()
+                    imu_ready = asyncio.Event()
+                    imu_task = group.create_task(self._consume_imu_events(imu_ready), name="manual-control-imu")
+                    await imu_ready.wait()
                 await self._distance_sensor.start_ranging()
                 await stop_event.wait()
                 commands.cancel()
                 watchdog.cancel()
                 ranging.cancel()
+                if imu_task is not None:
+                    imu_task.cancel()
         finally:
             self._armed = False
             self._clear_watchdog()
@@ -113,6 +128,11 @@ class ManualControlRuntime:
                 await self._distance_sensor.stop_ranging()
             except Exception:
                 logger.exception("could not stop manual payload UWB ranging during shutdown")
+            if self._imu_sensor is not None:
+                try:
+                    await self._imu_sensor.stop()
+                except Exception:
+                    logger.exception("could not stop payload IMU during shutdown")
 
     def _set_watchdog(self, deadline: float, reason: str) -> None:
         self._watchdog_deadline = deadline
@@ -331,6 +351,35 @@ class ManualControlRuntime:
             -s * velocity.vx_m_s + c * velocity.vy_m_s,
             velocity.yaw_rate_rad_s,
         )
+
+    async def _consume_imu_events(self, ready: asyncio.Event) -> None:
+        if self._imu_sensor is None:
+            ready.set()
+            return
+        iterator = self._imu_sensor.events()
+        pending = asyncio.create_task(iterator.__anext__())
+        await asyncio.sleep(0)
+        ready.set()
+        try:
+            while True:
+                try:
+                    event = await pending
+                except StopAsyncIteration as exc:
+                    logger.error("[manual-imu] IMU event stream ended unexpectedly")
+                    raise RuntimeError("IMU event stream ended unexpectedly") from exc
+                if self._positioning is not None:
+                    snapshot = self._positioning.process_imu(event)
+                    # IMU reports update the local state at sensor rate. Do not
+                    # send every report over the D3K BLE control channel; UWB
+                    # events continue to publish the normal positioning packet.
+                    if snapshot.status != "tracking":
+                        logger.debug("[manual-imu] status={} event={}", snapshot.status, type(event).__name__)
+                pending = asyncio.create_task(iterator.__anext__())
+        finally:
+            if not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            await iterator.aclose()
 
     async def _consume_distance_events(self, ready: asyncio.Event) -> None:
         iterator = self._distance_sensor.events()

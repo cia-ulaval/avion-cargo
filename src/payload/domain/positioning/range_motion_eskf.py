@@ -8,6 +8,7 @@ from typing import Mapping
 import numpy as np
 
 from payload.domain.body_velocity import BodyVelocity
+from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
 from payload.domain.positioning.position_estimator import PositionEstimator
 from shared.contracts.geometry import Position, PositionEstimate
@@ -22,7 +23,7 @@ class _RangeRecord:
 
 
 class RangeMotionErrorStateKalmanFilter(PositionEstimator):
-    """Fuse asynchronous UWB ranges and translation-command motion constraints.
+    """Fuse asynchronous UWB ranges, IMU reports, and motion constraints.
 
     The nominal state is ``[x, y, vx, vy, yaw, yaw_rate]`` in
     ``vtol_gravity_aligned_frame``. UWB ranges update tag position; the known
@@ -61,6 +62,10 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         payload_to_tag_offset_xy_m: tuple[float, float] = (0.0, 0.0),
         max_initialization_condition: float = 1e6,
         max_iterations: int = 20,
+        imu_acceleration_noise_std_m_s2: float = 0.25,
+        imu_gyroscope_noise_std_rad_s: float = 0.03,
+        magnetometer_heading_noise_std_rad: float = 0.2,
+        magnetometer_norm_relative_tolerance: float = 0.35,
     ) -> None:
         if len(anchors) < 3:
             raise ValueError("at least three anchors are required")
@@ -77,6 +82,10 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             ("initial_yaw_rate_std_rad_s", initial_yaw_rate_std_rad_s),
             ("minimum_translation_observability_chi2", minimum_translation_observability_chi2),
             ("max_initialization_condition", max_initialization_condition),
+            ("imu_acceleration_noise_std_m_s2", imu_acceleration_noise_std_m_s2),
+            ("imu_gyroscope_noise_std_rad_s", imu_gyroscope_noise_std_rad_s),
+            ("magnetometer_heading_noise_std_rad", magnetometer_heading_noise_std_rad),
+            ("magnetometer_norm_relative_tolerance", magnetometer_norm_relative_tolerance),
         ):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
@@ -114,6 +123,10 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._range_std_m = float(range_std_m)
         self._range_variance = self._range_std_m**2
         self._acceleration_variance = float(acceleration_noise_std_m_s2) ** 2
+        self._imu_acceleration_variance = float(imu_acceleration_noise_std_m_s2) ** 2
+        self._imu_gyroscope_variance = float(imu_gyroscope_noise_std_rad_s) ** 2
+        self._magnetometer_heading_variance = float(magnetometer_heading_noise_std_rad) ** 2
+        self._magnetometer_norm_relative_tolerance = float(magnetometer_norm_relative_tolerance)
         self._initial_velocity_variance = float(initial_velocity_std_m_s) ** 2
         self._max_range_age_us = max_range_age_us
         self._initialization_window_us = initialization_window_us
@@ -139,6 +152,15 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._last_motion_innovation_norm_m_s: float | None = None
         self._max_initialization_condition = float(max_initialization_condition)
         self._max_iterations = max_iterations
+        # The payload is modelled as planar and the IMU is mounted level with
+        # its axes aligned to the chassis. Accelerometer X/Y are therefore
+        # horizontal; Z (which includes gravity) is not integrated.
+        self._last_acceleration_body_xy: np.ndarray | None = None
+        self._latest_magnetometer_heading: float | None = None
+        self._magnetic_yaw_offset: float | None = None
+        self._magnetic_field_norm_reference: float | None = None
+        self.rejected_imu_out_of_order = 0
+        self.rejected_magnetic_measurements = 0
 
         self._bootstrap_ranges: dict[str, _RangeRecord] = {}
         self._last_sequence_by_anchor: dict[str, int] = {}
@@ -281,6 +303,132 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             self._pending_motion_velocity = self._body_velocity
         return self._publish_estimate(event, residual_m=self._last_innovation_abs, quality=self._quality())
 
+    def update_imu(self, event: ImuEvent) -> PositionEstimate | None:
+        """Fuse one calibrated individual IMU report.
+
+        In this first implementation, timestamps are host-monotonic observation
+        times. The planar model assumes the IMU axes are aligned with a level
+        chassis; accelerometer X/Y are therefore horizontal and Z (which
+        includes gravity) is not integrated. A later BNO08x driver extension
+        can provide report-derived timestamps through the same event field.
+        """
+        if not isinstance(event, (AccelerometerSample, GyroscopeSample, MagnetometerSample)):
+            raise TypeError("event must be an IMU measurement")
+        timestamp_us = event.timestamp_monotonic_ns // 1_000
+
+        if self.initialized:
+            assert self._state_time_us is not None
+            if timestamp_us < self._state_time_us:
+                self.rejected_imu_out_of_order += 1
+                return self._latest_estimate
+
+            latest_range_us = max((record.timestamp_us for record in self._accepted_ranges.values()), default=None)
+            if latest_range_us is None or timestamp_us - latest_range_us > self._max_range_age_us:
+                self._reset_filter()
+                self._status = "waiting_for_fresh_ranges"
+                return None
+            # Advance using the previous sample-and-hold input before replacing
+            # it with the new report at this timestamp.
+            self._predict_to(timestamp_us)
+
+        if isinstance(event, AccelerometerSample):
+            # The IMU is aligned to a level chassis in the current planar model.
+            # Gravity is retained in Z and does not enter the horizontal state.
+            self._last_acceleration_body_xy = np.asarray(event.acceleration_m_s2[:2], dtype=float)
+        elif isinstance(event, GyroscopeSample):
+            if self.initialized:
+                self._scalar_measurement_update(
+                    state_index=5,
+                    measurement=float(event.angular_velocity_rad_s[2]),
+                    variance=self._imu_gyroscope_variance,
+                    gate_sigma=self._outlier_gate_sigma,
+                )
+        elif isinstance(event, MagnetometerSample):
+            field = np.asarray(event.magnetic_field_uT, dtype=float)
+            magnitude = float(np.linalg.norm(field))
+            if not math.isfinite(magnitude) or magnitude < 1e-6:
+                self.rejected_magnetic_measurements += 1
+                return self._latest_estimate
+            if self._magnetic_field_norm_reference is None:
+                self._magnetic_field_norm_reference = magnitude
+            relative_error = abs(magnitude - self._magnetic_field_norm_reference) / self._magnetic_field_norm_reference
+            if relative_error > self._magnetometer_norm_relative_tolerance:
+                self.rejected_magnetic_measurements += 1
+                return self._latest_estimate
+            # For a level chassis with +X forward, this is the planar magnetic
+            # heading. The arbitrary magnetic-north alignment is calibrated
+            # against the VTOL frame when yaw first becomes observable.
+            self._latest_magnetometer_heading = math.atan2(-float(field[1]), float(field[0]))
+            if self.initialized:
+                self._update_magnetic_heading()
+
+        if not self.initialized or self._latest_estimate is None:
+            return self._latest_estimate
+
+        # Publish an updated estimate even between UWB observations. UWB range
+        # freshness remains enforced above; IMU alone cannot keep a stale fix alive.
+        self._sequence += 1
+        previous = self._latest_estimate
+        self._latest_estimate = PositionEstimate(
+            position=Position(float(self._state[0]), float(self._state[1]), self._tag_height_m),
+            residual_m=previous.residual_m,
+            anchor_ids=tuple(sorted(self._accepted_ranges)),
+            sequence=self._sequence,
+            device_monotonic_us=None,
+            epoch_us=None,
+            received_at=time.monotonic(),
+            covariance_xy_m2=(
+                float(self._covariance[0, 0]),
+                float(self._covariance[0, 1]),
+                float(self._covariance[1, 1]),
+            ),
+            quality=self._quality(),
+        )
+        return self._latest_estimate
+
+    def _scalar_measurement_update(
+        self,
+        *,
+        state_index: int,
+        measurement: float,
+        variance: float,
+        gate_sigma: float,
+    ) -> bool:
+        assert self._state is not None and self._covariance is not None
+        if not math.isfinite(measurement):
+            return False
+        jacobian = np.zeros((1, 6), dtype=float)
+        jacobian[0, state_index] = 1.0
+        innovation = measurement - float(self._state[state_index])
+        innovation_variance = float((jacobian @ self._covariance @ jacobian.T)[0, 0] + variance)
+        if not math.isfinite(innovation_variance) or innovation_variance <= 0:
+            return False
+        if abs(innovation) > gate_sigma * math.sqrt(innovation_variance):
+            return False
+        gain = (self._covariance @ jacobian.T) / innovation_variance
+        self._state = self._state + gain[:, 0] * innovation
+        self._state[4] = _wrap(float(self._state[4]))
+        identity_minus_kh = np.eye(6) - gain @ jacobian
+        self._covariance = identity_minus_kh @ self._covariance @ identity_minus_kh.T + variance * (gain @ gain.T)
+        self._covariance = self._symmetrize_and_floor(self._covariance)
+        return True
+
+    def _update_magnetic_heading(self) -> bool:
+        if not self._yaw_initialized or self._latest_magnetometer_heading is None:
+            return False
+        assert self._state is not None
+        if self._magnetic_yaw_offset is None:
+            self._magnetic_yaw_offset = _wrap(float(self._state[4]) - self._latest_magnetometer_heading)
+            return False
+        measured_yaw = _wrap(self._latest_magnetometer_heading + self._magnetic_yaw_offset)
+        innovation = _wrap(measured_yaw - float(self._state[4]))
+        return self._scalar_measurement_update(
+            state_index=4,
+            measurement=float(self._state[4]) + innovation,
+            variance=self._magnetometer_heading_variance,
+            gate_sigma=self._outlier_gate_sigma,
+        )
+
     def _collect_initial_range(self, event: DistanceSample, timestamp_us: int) -> None:
         self._bootstrap_ranges[event.anchor_id] = _RangeRecord(
             float(event.distance_m), int(event.sequence), timestamp_us, event
@@ -413,7 +561,9 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         dt2 = dt * dt
         dt3 = dt2 * dt
         dt4 = dt2 * dt2
-        q = self._acceleration_variance
+        q = self._acceleration_variance + (
+            self._imu_acceleration_variance if self._last_acceleration_body_xy is not None else 0.0
+        )
         process_noise = np.zeros((6, 6), dtype=float)
         process_noise[:4, :4] = q * np.array(
             [
@@ -430,6 +580,18 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             dtype=float,
         )
         self._state = transition @ self._state
+        if self._yaw_initialized and self._last_acceleration_body_xy is not None:
+            cosine = math.cos(float(self._state[4]))
+            sine = math.sin(float(self._state[4]))
+            acceleration_world = np.array(
+                [
+                    cosine * self._last_acceleration_body_xy[0] - sine * self._last_acceleration_body_xy[1],
+                    sine * self._last_acceleration_body_xy[0] + cosine * self._last_acceleration_body_xy[1],
+                ],
+                dtype=float,
+            )
+            self._state[:2] += 0.5 * acceleration_world * dt2
+            self._state[2:4] += acceleration_world * dt
         self._state[4] = _wrap(float(self._state[4]))
         self._covariance = transition @ self._covariance @ transition.T + process_noise
         self._covariance = self._symmetrize_and_floor(self._covariance)
@@ -549,6 +711,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             self._covariance[4, 4] = max(yaw_variance, math.radians(1.0) ** 2)
             self._covariance = self._symmetrize_and_floor(self._covariance)
             self._yaw_initialized = True
+            if self._latest_magnetometer_heading is not None:
+                self._magnetic_yaw_offset = _wrap(yaw - self._latest_magnetometer_heading)
             cosine = math.cos(yaw)
             sine = math.sin(yaw)
             rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
@@ -669,6 +833,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._pending_motion_timestamp_us = None
         self._pending_motion_velocity = None
         self._last_motion_innovation_norm_m_s = None
+        self._magnetic_yaw_offset = None
         self._latest_estimate = None
         self._accepted_ranges.clear()
         self._bootstrap_ranges.clear()
@@ -676,6 +841,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
 
     @staticmethod
     def _event_timestamp_us(event: DistanceSample | DistanceFailure) -> int:
+        if event.received_at_monotonic_ns is not None:
+            return int(event.received_at_monotonic_ns // 1_000)
         if event.device_monotonic_us is not None:
             return int(event.device_monotonic_us)
         if event.received_at is not None:

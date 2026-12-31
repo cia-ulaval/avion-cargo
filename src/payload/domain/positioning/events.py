@@ -14,6 +14,7 @@ class DistanceSample:
     device_monotonic_us: int | None = None
     epoch_us: int | None = None
     received_at: float | None = None
+    received_at_monotonic_ns: int | None = None
     status: int | None = None
     quality_flags: int | None = None
 
@@ -27,6 +28,7 @@ class DistanceFailure:
     device_monotonic_us: int | None = None
     epoch_us: int | None = None
     received_at: float | None = None
+    received_at_monotonic_ns: int | None = None
     status: int | None = None
     quality_flags: int | None = None
 

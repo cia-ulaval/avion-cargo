@@ -74,6 +74,36 @@
                     <diffuse>0.89 0.15 0.16 1</diffuse>
                 </material>
             </visual>
+            <!-- IMU measurements are expressed in the chassis-aligned sensor frame. -->
+            <sensor name="payload_imu" type="imu">
+                <pose>0 0 0 0 0 0</pose>
+                <always_on>true</always_on>
+                <update_rate>100</update_rate>
+                <topic>/payload/imu</topic>
+                <imu>
+                    <angular_velocity>
+                        <x><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></x>
+                        <y><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></y>
+                        <z><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev></noise></z>
+                    </angular_velocity>
+                    <linear_acceleration>
+                        <x><noise type="gaussian"><mean>0</mean><stddev>0.025</stddev></noise></x>
+                        <y><noise type="gaussian"><mean>0</mean><stddev>0.025</stddev></noise></y>
+                        <z><noise type="gaussian"><mean>0</mean><stddev>0.04</stddev></noise></z>
+                    </linear_acceleration>
+                </imu>
+            </sensor>
+            <sensor name="payload_magnetometer" type="magnetometer">
+                <pose>0 0 0 0 0 0</pose>
+                <always_on>true</always_on>
+                <update_rate>50</update_rate>
+                <topic>/payload/magnetic_field</topic>
+                <magnetometer>
+                    <x><noise type="gaussian"><mean>0</mean><stddev>0.0000005</stddev><bias_mean>0.0000002</bias_mean></noise></x>
+                    <y><noise type="gaussian"><mean>0</mean><stddev>0.0000005</stddev><bias_mean>-0.0000002</bias_mean></noise></y>
+                    <z><noise type="gaussian"><mean>0</mean><stddev>0.0000005</stddev></noise></z>
+                </magnetometer>
+            </sensor>
         </link>
         <link name="d3k_center_antenna">
             <pose relative_to="chassis">0.012 -0.006 0.09 0 0 0</pose>

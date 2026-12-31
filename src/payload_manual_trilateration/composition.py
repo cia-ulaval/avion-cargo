@@ -9,10 +9,11 @@ from loguru import logger
 
 from payload.application.omni_wheel_controller import OmniWheelController
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
+from payload.infrastructure.imu.factory import create_imu_sensor
 from payload.domain.wheel_actuator import WheelActuator, WheelActuatorCapabilities
 from payload.infrastructure.d3kble import D3kbleDistanceSensor
 from payload.infrastructure.wheel_actuators import create_wheel_actuator
-from payload_manual_trilateration.application.positioning_runtime import RangeMotionPositioningRuntime
+from payload.application.positioning_runtime import RangeMotionPositioningRuntime
 from payload_manual_trilateration.application.runtime import ManualControlLimits, ManualControlRuntime
 from payload_manual_trilateration.infrastructure.configuration import ManualPayloadTrilaterationConfiguration
 from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer import D3kbleManualControlPeer
@@ -29,6 +30,7 @@ class ManualControlApplication:
     distance_sensor: D3kbleDistanceSensor
     wheel_controller: OmniWheelController
     runtime: ManualControlRuntime
+    imu_sensor: Any | None = None
     _closed: bool = field(default=False, init=False, repr=False)
 
     async def run(self, stop_event: asyncio.Event) -> None:
@@ -44,6 +46,11 @@ class ManualControlApplication:
             await self.wheel_controller.close()
         except Exception:
             logger.exception("Could not close manual payload wheel actuators cleanly")
+        if self.imu_sensor is not None:
+            try:
+                await self.imu_sensor.stop()
+            except Exception:
+                logger.exception("Could not close manual payload IMU cleanly")
 
         for close_resource in (
             self.control_peer.close,
@@ -106,6 +113,7 @@ def build_manual_control_application(
     control_peer: D3kbleManualControlPeer | None = None
     actuators: list[WheelActuator] = []
     ble_start_attempted = False
+    imu_sensor = None
 
     try:
         node.start()
@@ -161,12 +169,14 @@ def build_manual_control_application(
             yaw_bias_bound_rad=config.state_estimation.bias_bounds.yaw_bias_bound_rad,
         )
 
+        imu_sensor = create_imu_sensor(manual_config.imu) if manual_config.imu is not None else None
         runtime = ManualControlRuntime(
             control_peer,
             wheel_controller,
             distance_sensor,
             limits or ManualControlLimits(),
             positioning_runtime,
+            imu_sensor=imu_sensor,
         )
         return ManualControlApplication(
             node,
@@ -175,6 +185,7 @@ def build_manual_control_application(
             distance_sensor,
             wheel_controller,
             runtime,
+            imu_sensor,
         )
     except BaseException:
         if control_peer is not None:
@@ -187,6 +198,11 @@ def build_manual_control_application(
                 router.close()
             except Exception:
                 logger.exception("Could not close manual-control D3K router after startup failure")
+        if imu_sensor is not None:
+            try:
+                asyncio.run(imu_sensor.stop())
+            except Exception:
+                logger.exception("Could not close the IMU after composition failure")
         if actuators:
 
             async def close_actuators() -> None:

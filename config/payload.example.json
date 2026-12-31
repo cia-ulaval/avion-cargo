@@ -58,5 +58,17 @@
         "dead_zone": 0.2
       }
     }
-  ]
+  ],
+  "imu": {
+    "type": "bno085",
+    "i2c": {
+      "address": "0x4A",
+      "frequency_hz": 400000
+    },
+    "reports_hz": {
+      "accelerometer": 100,
+      "gyroscope": 100,
+      "magnetometer": 50
+    }
+  }
 }

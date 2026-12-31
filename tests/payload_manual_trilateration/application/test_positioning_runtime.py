@@ -8,7 +8,7 @@ import pytest
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.positioning.events import DistanceSample
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
-from payload_manual_trilateration.application.positioning_runtime import RangeMotionPositioningRuntime
+from payload.application.positioning_runtime import RangeMotionPositioningRuntime
 from shared.contracts.geometry import Position
 
 ANCHORS = {

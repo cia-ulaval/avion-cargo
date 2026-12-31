@@ -13,6 +13,7 @@ from payload.domain.motor_response import (
     SimpleDeadzoneMotorResponse,
 )
 from payload.domain.wheel_geometry import WheelTransform2D
+from payload.infrastructure.imu.configuration import ImuConfiguration, parse_imu_configuration
 from shared.infrastructure.configuration import integer, non_empty_string, positive_number
 
 
@@ -213,6 +214,7 @@ def parse_payload_runtime_fields(
         "uwb_retries": ranging.get("retries"),
         "baudrate": raw.get("baudrate", 460800),
         "ready_timeout_s": raw.get("ready_timeout_s", 10.0),
+        "imu": parse_imu_configuration(raw.get("imu")),
     }
     return raw, common_fields
 
@@ -233,6 +235,7 @@ class PayloadRuntimeConfigurationValidation:
     uwb_retries: int | None
     baudrate: int
     ready_timeout_s: float
+    imu: ImuConfiguration | None
 
     @property
     def uwb_target_ids(self) -> tuple[int, ...]:
@@ -354,6 +357,7 @@ class PayloadRuntimeConfiguration(PayloadRuntimeConfigurationValidation):
     uwb_retries: int | None = None
     baudrate: int = 460800
     ready_timeout_s: float = 10.0
+    imu: ImuConfiguration | None = None
     simulated_undock_confirmation_s: float | None = None
     simulated_dock_confirmation_s: float | None = None
 

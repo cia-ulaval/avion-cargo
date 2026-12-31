@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -eo pipefail
+set +u
+source /opt/ros/jazzy/setup.bash
+set -u
+
+exec ros2 run ros_gz_bridge parameter_bridge \
+  "/payload/imu@sensor_msgs/msg/Imu[gz.msgs.IMU" \
+  "/payload/magnetic_field@sensor_msgs/msg/MagneticField[gz.msgs.Magnetometer"

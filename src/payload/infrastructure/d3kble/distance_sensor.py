@@ -107,6 +107,7 @@ class D3kbleDistanceSensor(DistanceSensor):
                         device_monotonic_us=getattr(failure, "device_monotonic_us", None),
                         epoch_us=getattr(failure, "epoch_us", None),
                         received_at=getattr(failure, "received_at", None),
+                        received_at_monotonic_ns=time.monotonic_ns(),
                         status=getattr(failure, "status", None),
                         quality_flags=getattr(failure, "quality_flags", None),
                     ),
@@ -152,6 +153,7 @@ class D3kbleDistanceSensor(DistanceSensor):
                         device_monotonic_us=getattr(measurement, "device_monotonic_us", None),
                         epoch_us=getattr(measurement, "epoch_us", None),
                         received_at=getattr(measurement, "received_at", None),
+                        received_at_monotonic_ns=time.monotonic_ns(),
                         status=getattr(measurement, "status", None),
                         quality_flags=getattr(measurement, "quality_flags", None),
                     )
@@ -162,6 +164,7 @@ class D3kbleDistanceSensor(DistanceSensor):
                         device_monotonic_us=getattr(measurement, "device_monotonic_us", None),
                         epoch_us=getattr(measurement, "epoch_us", None),
                         received_at=getattr(measurement, "received_at", None),
+                        received_at_monotonic_ns=time.monotonic_ns(),
                         status=getattr(measurement, "status", None),
                         quality_flags=getattr(measurement, "quality_flags", None),
                         reason=FailureReason(

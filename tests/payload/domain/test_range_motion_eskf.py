@@ -464,3 +464,116 @@ def test_translation_heading_covariance_covers_noisy_async_range_trials():
     assert sum(two_sigma_coverage) / len(two_sigma_coverage) >= 0.9
     assert float(np.median(initialization_times)) <= 2.5
     assert float(np.median(absolute_errors)) < 0.3
+
+
+def _make_host_timestamped_tracking_estimator():
+    import time
+
+    base_ns = time.monotonic_ns()
+    estimator = RangeMotionErrorStateKalmanFilter(
+        ANCHORS,
+        tag_height_m=TAG_HEIGHT_M,
+        range_std_m=0.02,
+        acceleration_noise_std_m_s2=0.1,
+        body_velocity_model_std_m_s=0.1,
+        payload_to_tag_offset_xy_m=(0.012, -0.006),
+    )
+    command = BodyVelocity(0.1, 0.0, 0.0)
+    estimator.set_body_velocity(command)
+    true_yaw = 0.6
+    x = y = 0.0
+
+    for sequence, (anchor_id, anchor) in enumerate(ANCHORS.items(), start=1):
+        estimator.update(
+            DistanceSample(
+                anchor_id,
+                _range(Position(x, y, TAG_HEIGHT_M), anchor),
+                sequence,
+                received_at_monotonic_ns=base_ns,
+            )
+        )
+
+    for index in range(1, 41):
+        x += command.vx_m_s * math.cos(true_yaw) * 0.1
+        y += command.vx_m_s * math.sin(true_yaw) * 0.1
+        anchor_id = tuple(ANCHORS)[(index - 1) % len(ANCHORS)]
+        estimator.update(
+            DistanceSample(
+                anchor_id,
+                _range(Position(x, y, TAG_HEIGHT_M), ANCHORS[anchor_id]),
+                index + 3,
+                received_at_monotonic_ns=base_ns + index * 100_000_000,
+            )
+        )
+
+    assert estimator.yaw_initialized
+    return estimator, base_ns + 4_000_000_000
+
+
+def test_imu_acceleration_propagates_planar_velocity_between_ranges():
+    from payload.domain.imu.measurements import AccelerometerSample
+
+    estimator, base_ns = _make_host_timestamped_tracking_estimator()
+    state_before = estimator.state_vector
+    assert state_before is not None
+
+    estimator.update_imu(AccelerometerSample(base_ns + 10_000_000, 1, (1.0, 0.0, 9.81)))
+    result = estimator.update_imu(AccelerometerSample(base_ns + 110_000_000, 2, (1.0, 0.0, 9.81)))
+
+    state_after = estimator.state_vector
+    assert result is not None
+    assert state_after is not None
+    assert math.hypot(state_after[2] - state_before[2], state_after[3] - state_before[3]) > 0.05
+    assert result.position.x != pytest.approx(state_before[0])
+
+
+def test_imu_gyroscope_propagates_yaw_between_measurements():
+    from payload.domain.imu.measurements import GyroscopeSample
+
+    estimator, base_ns = _make_host_timestamped_tracking_estimator()
+    yaw_before = estimator.state_vector[4]
+
+    estimator.update_imu(GyroscopeSample(base_ns + 10_000_000, 1, (0.0, 0.0, 0.8)))
+    estimator.update_imu(GyroscopeSample(base_ns + 110_000_000, 2, (0.0, 0.0, 0.8)))
+
+    yaw_after = estimator.state_vector[4]
+    assert abs((yaw_after - yaw_before + math.pi) % (2.0 * math.pi) - math.pi) > 0.02
+
+
+def test_magnetometer_corrects_heading_only_after_translation_alignment():
+    from payload.domain.imu.measurements import MagnetometerSample
+
+    estimator, base_ns = _make_host_timestamped_tracking_estimator()
+    yaw_before = estimator.state_vector[4]
+
+    # The first magnetic observation establishes its arbitrary magnetic-frame
+    # offset against the UWB/translation-derived yaw.
+    estimator.update_imu(MagnetometerSample(base_ns + 10_000_000, 1, (45.0, 0.0, 20.0)))
+    # A subsequent 0.4-rad heading observation should pull the estimate toward
+    # the new field direction while retaining the calibrated field magnitude.
+    angle = 0.4
+    estimator.update_imu(
+        MagnetometerSample(
+            base_ns + 20_000_000,
+            2,
+            (45.0 * math.cos(angle), -45.0 * math.sin(angle), 20.0),
+        )
+    )
+
+    yaw_after = estimator.state_vector[4]
+    delta = (yaw_after - yaw_before + math.pi) % (2.0 * math.pi) - math.pi
+    assert delta > 0.0
+    assert estimator.rejected_magnetic_measurements == 0
+
+
+def test_magnetometer_rejects_measurements_with_large_field_magnitude_change():
+    from payload.domain.imu.measurements import MagnetometerSample
+
+    estimator, base_ns = _make_host_timestamped_tracking_estimator()
+    estimator.update_imu(MagnetometerSample(base_ns + 10_000_000, 1, (45.0, 0.0, 20.0)))
+    previous = estimator.latest_estimate
+
+    result = estimator.update_imu(MagnetometerSample(base_ns + 20_000_000, 2, (90.0, 0.0, 40.0)))
+
+    assert result is previous
+    assert estimator.rejected_magnetic_measurements == 1

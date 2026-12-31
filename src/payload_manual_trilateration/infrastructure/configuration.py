@@ -12,6 +12,7 @@ from payload.infrastructure.configuration import (
     WheelConfiguration,
     parse_payload_runtime_fields,
 )
+from payload.infrastructure.imu.configuration import ImuConfiguration
 from shared.contracts.geometry import Position
 from shared.infrastructure.configuration import integer
 
@@ -32,6 +33,7 @@ class ManualPayloadControlConfiguration(PayloadRuntimeConfigurationValidation):
     uwb_retries: int | None = None
     baudrate: int = 460800
     ready_timeout_s: float = 10.0
+    imu: ImuConfiguration | None = None
 
     @classmethod
     def from_file(cls, path: str | Path) -> "ManualPayloadControlConfiguration":
@@ -97,6 +99,10 @@ class RangeMotionEskfConfiguration:
     angular_acceleration_noise_std_rad_s2: float
     initial_yaw_rate_std_rad_s: float
     minimum_translation_observability_chi2: float
+    imu_acceleration_noise_std_m_s2: float
+    imu_gyroscope_noise_std_rad_s: float
+    magnetometer_heading_noise_std_rad: float
+    magnetometer_norm_relative_tolerance: float
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "RangeMotionEskfConfiguration":
@@ -104,6 +110,9 @@ class RangeMotionEskfConfiguration:
             raise ValueError("state_estimation.ekf must be an object")
 
         motion = raw.get("motion", {})
+        imu = raw.get("imu", {})
+        if not isinstance(imu, dict):
+            raise ValueError("state_estimation.ekf.imu must be an object")
         if not isinstance(motion, dict):
             raise ValueError("state_estimation.ekf.motion must be an object")
 
@@ -143,6 +152,18 @@ class RangeMotionEskfConfiguration:
                 section="state_estimation.ekf.motion",
                 default=11.83,
             ),
+            imu_acceleration_noise_std_m_s2=_positive_float(
+                imu, "acceleration_noise_std_m_s2", section="state_estimation.ekf.imu", default=0.25
+            ),
+            imu_gyroscope_noise_std_rad_s=_positive_float(
+                imu, "gyroscope_noise_std_rad_s", section="state_estimation.ekf.imu", default=0.03
+            ),
+            magnetometer_heading_noise_std_rad=_positive_float(
+                imu, "magnetometer_heading_noise_std_rad", section="state_estimation.ekf.imu", default=0.2
+            ),
+            magnetometer_norm_relative_tolerance=_positive_float(
+                imu, "magnetometer_norm_relative_tolerance", section="state_estimation.ekf.imu", default=0.35
+            ),
         )
 
     def filter_kwargs(self) -> dict[str, float | int]:
@@ -159,6 +180,10 @@ class RangeMotionEskfConfiguration:
             "angular_acceleration_noise_std_rad_s2": self.angular_acceleration_noise_std_rad_s2,
             "initial_yaw_rate_std_rad_s": self.initial_yaw_rate_std_rad_s,
             "minimum_translation_observability_chi2": self.minimum_translation_observability_chi2,
+            "imu_acceleration_noise_std_m_s2": self.imu_acceleration_noise_std_m_s2,
+            "imu_gyroscope_noise_std_rad_s": self.imu_gyroscope_noise_std_rad_s,
+            "magnetometer_heading_noise_std_rad": self.magnetometer_heading_noise_std_rad,
+            "magnetometer_norm_relative_tolerance": self.magnetometer_norm_relative_tolerance,
         }
 
 

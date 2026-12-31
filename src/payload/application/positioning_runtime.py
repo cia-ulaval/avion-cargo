@@ -8,6 +8,7 @@ from typing import AsyncIterator
 import numpy as np
 
 from payload.domain.body_velocity import BodyVelocity
+from payload.domain.imu.measurements import ImuEvent
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
 from shared.contracts.geometry import PositionEstimate
@@ -44,7 +45,7 @@ class RangeMotionPositioningSnapshot:
 
 
 class RangeMotionPositioningRuntime:
-    """Coordinate the joint UWB-range and translation-motion fusion filter."""
+    """Coordinate the joint UWB, inertial, and wheel-motion fusion filter."""
 
     def __init__(
         self,
@@ -149,6 +150,16 @@ class RangeMotionPositioningRuntime:
             return self.snapshot
 
         estimate_is_new = self._latest is None or estimate.sequence > self._latest.sequence
+        if estimate_is_new:
+            self._latest = estimate
+            self._last_event_sequence = estimate.sequence
+            self._latest_state = self._make_state_estimate(estimate)
+        return self.snapshot
+
+    def process_imu(self, event: ImuEvent) -> RangeMotionPositioningSnapshot:
+        """Apply one inertial or magnetic observation and refresh the planar state."""
+        estimate = self._estimator.update_imu(event)
+        estimate_is_new = estimate is not None and (self._latest is None or estimate.sequence > self._latest.sequence)
         if estimate_is_new:
             self._latest = estimate
             self._last_event_sequence = estimate.sequence

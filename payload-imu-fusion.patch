@@ -1,0 +1,2262 @@
+diff --git a/compose-payload-manual-trilateration.yaml b/compose-payload-manual-trilateration.yaml
+index adc2948cb235cf89db3ab88acd405c1d98978326..b99d0a9430af446bddf174a8837d1bb09f7ec382 100644
+--- a/compose-payload-manual-trilateration.yaml
++++ b/compose-payload-manual-trilateration.yaml
+@@ -2,7 +2,7 @@ services:
+   dev:
+     environment:
+       AVION_WORLD: /workspace/avion-cargo/simulation/worlds/payload_manual_trilateration.sdf
+-      AVION_SIM_SERVICES: "avion-gazebo avion-payload-manual-trilateration avion-payload-manual-trilateration-ui"
++      AVION_SIM_SERVICES: "avion-gazebo avion-payload-imu-bridge avion-payload-manual-trilateration avion-payload-manual-trilateration-ui"
+       AVION_SIM_STARTUP_DELAY: "3"
+       AVION_PAYLOAD_MANUAL_TRILATERATION_CONFIG: /workspace/avion-cargo/simulation/config/payload_manual_trilateration_config.json
+       AVION_PAYLOAD_MANUAL_TRILATERATION_UART_DEVICE: /tmp/payload-anchor
+diff --git a/config/payload.example.json b/config/payload.example.json
+index c684f9c0707d710e9a5ddab1258f327b8ac2c535..162276b3a4522f5392d8b5d1a51ea2ae1b9e5fc8 100644
+--- a/config/payload.example.json
++++ b/config/payload.example.json
+@@ -58,5 +58,17 @@
+         "dead_zone": 0.2
+       }
+     }
+-  ]
++  ],
++  "imu": {
++    "type": "bno085",
++    "i2c": {
++      "address": "0x4A",
++      "frequency_hz": 400000
++    },
++    "reports_hz": {
++      "accelerometer": 100,
++      "gyroscope": 100,
++      "magnetometer": 50
++    }
++  }
+ }
+diff --git a/docker/install-launchers.sh b/docker/install-launchers.sh
+index 1b017b2f75f46ac6115f9bc5171d92aee3499378..097dbff70ec24f570c5d65149d31578cca1e59ac 100755
+--- a/docker/install-launchers.sh
++++ b/docker/install-launchers.sh
+@@ -9,6 +9,7 @@ mkdir -p "$BIN_DIR"
+ ln -sfn "$LAUNCHER_DIR/avion-sitl" "$BIN_DIR/avion-sitl"
+ ln -sfn "$LAUNCHER_DIR/avion-gazebo" "$BIN_DIR/avion-gazebo"
+ ln -sfn "$LAUNCHER_DIR/avion-image-bridge" "$BIN_DIR/avion-image-bridge"
++ln -sfn "$LAUNCHER_DIR/avion-payload-imu-bridge" "$BIN_DIR/avion-payload-imu-bridge"
+ ln -sfn "$LAUNCHER_DIR/avion-autolander" "$BIN_DIR/avion-autolander"
+ ln -sfn "$LAUNCHER_DIR/avion-entrypoint" "$BIN_DIR/avion-entrypoint"
+ ln -sfn "$LAUNCHER_DIR/avion-web-proxy" "$BIN_DIR/avion-web-proxy"
+diff --git a/docker/launchers/avion-payload-imu-bridge b/docker/launchers/avion-payload-imu-bridge
+new file mode 100755
+index 0000000000000000000000000000000000000000..613db99eb7f820f67527b1577e15bbfc2ea5fc64
+--- /dev/null
++++ b/docker/launchers/avion-payload-imu-bridge
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++set -eo pipefail
++set +u
++source /opt/ros/jazzy/setup.bash
++set -u
++
++exec ros2 run ros_gz_bridge parameter_bridge \
++  "/payload/imu@sensor_msgs/msg/Imu[gz.msgs.IMU" \
++  "/payload/magnetic_field@sensor_msgs/msg/MagneticField[gz.msgs.Magnetometer"
+diff --git a/docs/payload-imu.md b/docs/payload-imu.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..3368dcda11f2e6a47826cfe1276c4288823d7579
+--- /dev/null
++++ b/docs/payload-imu.md
+@@ -0,0 +1,139 @@
++# Payload IMU integration (first stage)
++
++The payload IMU subsystem exposes calibrated, individual accelerometer,
++gyroscope, and magnetometer measurements. It does not consume the BNO085's
++rotation-vector, game-rotation-vector, gravity, or linear-acceleration reports.
++The positioning estimator owns the combination of these measurements with UWB
++ranges and wheel-command constraints.
++
++## Providers
++
++The `imu.type` configuration selects one provider:
++
++- `gazebo`: reads `sensor_msgs/msg/Imu` and
++  `sensor_msgs/msg/MagneticField` through ROS 2. The orientation field in the
++  IMU message is ignored. ROS magnetic-field values (tesla) are converted to
++  microtesla.
++- `bno085`: reads the calibrated reports over I2C using the Adafruit
++  CircuitPython BNO08x library. The default Raspberry Pi pins are board SCL/SDA
++  (CM4 physical header pins 5 and 3, I2C bus 1); no interrupt GPIO is used.
++
++Both providers produce the same domain measurement events. The configured
++report rates are expressed in Hz. The BNO08x library accepts report intervals
++in microseconds, which the adapter derives from those rates.
++
++## First-stage timestamp limitation
++
++The upstream Adafruit driver does not expose the BNO085's per-report SH-2
++sensor timestamp. In this version, the hardware adapter timestamps each value
++when it polls the library's latest-value property, using the host monotonic
++clock. Gazebo messages are timestamped on host receipt using the same clock.
++The D3K adapter also attaches a host-monotonic receipt timestamp so UWB and IMU
++events use one clock domain.
++
++This is an approximation: the Adafruit properties expose the latest cached
++measurement, so the first-stage adapter cannot prove that each poll corresponds
++to a newly received sensor report. It also cannot recover the device's original
++report time. A later maintained fork of the Adafruit library should expose the
++SH-2 report timestamp and per-report metadata; the domain event timestamp field
++is designed so that the adapter can switch to source-derived time without
++changing the estimator-facing API.
++
++## First-stage estimator assumptions
++
++The positioning filter remains planar. The simulated sensor is mounted with
++identity pose relative to the payload chassis, and the physical IMU is expected
++to be installed with its X/Y axes aligned to the chassis plane and Z normal to
++the ground. This version integrates the calibrated accelerometer's X/Y values;
++its Z component, which contains gravity while level, is not integrated. Full
++3D tilt estimation and transform-based gravity compensation are not part of
++this change.
++
++Gyroscope Z updates yaw rate. The magnetometer is used only after yaw has been
++initialized from UWB-observed translation and the commanded body velocity; that
++initial observation establishes the magnetic-to-VTOL-frame heading offset.
++Magnetometer samples with a field-norm change outside the configured tolerance
++are rejected. This simple gate does not identify every possible magnetic
++interference pattern, particularly a direction change with nearly constant
++field magnitude.
++
++## Configuration
++
++Simulation configuration uses:
++
++```json
++{
++  "imu": {
++    "type": "gazebo",
++    "topics": {
++      "inertial": "/payload/imu",
++      "magnetic_field": "/payload/magnetic_field"
++    },
++    "reports_hz": {
++      "accelerometer": 100,
++      "gyroscope": 100,
++      "magnetometer": 50
++    }
++  }
++}
++```
++
++Physical configuration uses:
++
++```json
++{
++  "imu": {
++    "type": "bno085",
++    "i2c": {
++      "address": "0x4A",
++      "frequency_hz": 400000
++    },
++    "reports_hz": {
++      "accelerometer": 100,
++      "gyroscope": 100,
++      "magnetometer": 50
++    }
++  }
++}
++```
++
++The I2C address may be `0x4A` or `0x4B`, depending on the breakout's address
++selection. The physical configuration does not include an interrupt pin.
++
++The manual-trilateration EKF tuning is under
++`state_estimation.ekf.imu`; it is separate from the existing constant-velocity
++process-noise parameter.
++
++## Calibration-only operation
++
++On a physical payload configured with `imu.type = "bno085"`, run:
++
++```bash
++run_payload --config config/payload.example.json --imu-calibrate
++```
++
++The payload must be resting on a stable surface for the duration of this
++operation. The command requests the BNO08x self-calibration routine, continues
++reading the enabled individual reports for the requested interval, saves the
++calibration data to the sensor, reports the available calibration status, and
++exits without starting the mission application. It does not claim that a
++stationary session completes every accelerometer or magnetometer calibration
++maneuver. Use `--imu-calibration-duration-s` to change the collection interval.
++
++Normal payload startup does not force calibration.
++
++## Simulation launch
++
++The manual-trilateration compose profile starts the Gazebo-to-ROS bridge for
++`/payload/imu` and `/payload/magnetic_field`. The payload model includes native
++Gazebo IMU and magnetometer sensors with configurable SDF update rates and
++noise/bias. The world sets spherical coordinates so Gazebo's magnetometer can
++produce a location-dependent geomagnetic reference.
++
++The Gazebo Harmonic magnetometer system is explicitly configured to publish
++Tesla values in the Gazebo ENU world convention; its legacy Gauss/NED defaults
++must not be used with the ROS-standard MagneticField adapter. The simulator
++does not emulate the BNO085's SH-2 calibration firmware, exact report timing,
++communication protocol, or motor-current-dependent magnetic interference. The current field-norm rejection path is unit-tested, but a
++closed-loop motor-to-magnetometer disturbance model remains a later simulation
++improvement.
+diff --git a/pyproject.toml b/pyproject.toml
+index 530e5adbbce479986d192ba85e90ccae753c8ebc..48d61b5cd6f22f1ee806899b4822301230cac4de 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -54,6 +54,8 @@ optional = true
+ 
+ [tool.poetry.group.raspberry-pi.dependencies]
+ picamera2 = ">=0.3.33,<0.4.0"
++adafruit-blinka = ">=8.0.0,<11.0.0"
++adafruit-circuitpython-bno08x = ">=1.2.0,<2.0.0"
+ 
+ [tool.poetry.group.faruco]
+ optional = true
+diff --git a/simulation/config/payload_manual_trilateration_config.json b/simulation/config/payload_manual_trilateration_config.json
+index 5432caef27a649a52d54da00de985fcab1a3ee28..7454fc40afc82cfe0b6a877ab6aabe44fc9470ff 100644
+--- a/simulation/config/payload_manual_trilateration_config.json
++++ b/simulation/config/payload_manual_trilateration_config.json
+@@ -83,6 +83,12 @@
+         "angular_acceleration_noise_std_rad_s2": 0.7,
+         "initial_yaw_rate_std_rad_s": 0.5,
+         "minimum_translation_observability_chi2": 11.83
++      },
++      "imu": {
++        "acceleration_noise_std_m_s2": 0.25,
++        "gyroscope_noise_std_rad_s": 0.03,
++        "magnetometer_heading_noise_std_rad": 0.2,
++        "magnetometer_norm_relative_tolerance": 0.35
+       }
+     },
+     "bias_bounds": {
+@@ -92,5 +98,17 @@
+       ],
+       "yaw_bias_bound_rad": 3.141592653589793
+     }
++  },
++  "imu": {
++    "type": "gazebo",
++    "topics": {
++      "inertial": "/payload/imu",
++      "magnetic_field": "/payload/magnetic_field"
++    },
++    "reports_hz": {
++      "accelerometer": 100,
++      "gyroscope": 100,
++      "magnetometer": 50
++    }
+   }
+ }
+diff --git a/simulation/models/payload/model.sdf b/simulation/models/payload/model.sdf
+index c6b3735bf4203c236ce6e60fe0ccd558bc8ad079..67d1c00cab3e5cda199e0f8da8ebdc7c207603cb 100644
+--- a/simulation/models/payload/model.sdf
++++ b/simulation/models/payload/model.sdf
+@@ -74,6 +74,36 @@
+                     <diffuse>0.89 0.15 0.16 1</diffuse>
+                 </material>
+             </visual>
++            <!-- IMU measurements are expressed in the chassis-aligned sensor frame. -->
++            <sensor name="payload_imu" type="imu">
++                <pose>0 0 0 0 0 0</pose>
++                <always_on>true</always_on>
++                <update_rate>100</update_rate>
++                <topic>/payload/imu</topic>
++                <imu>
++                    <angular_velocity>
++                        <x><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></x>
++                        <y><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></y>
++                        <z><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev></noise></z>
++                    </angular_velocity>
++                    <linear_acceleration>
++                        <x><noise type="gaussian"><mean>0</mean><stddev>0.025</stddev></noise></x>
++                        <y><noise type="gaussian"><mean>0</mean><stddev>0.025</stddev></noise></y>
++                        <z><noise type="gaussian"><mean>0</mean><stddev>0.04</stddev></noise></z>
++                    </linear_acceleration>
++                </imu>
++            </sensor>
++            <sensor name="payload_magnetometer" type="magnetometer">
++                <pose>0 0 0 0 0 0</pose>
++                <always_on>true</always_on>
++                <update_rate>50</update_rate>
++                <topic>/payload/magnetic_field</topic>
++                <magnetometer>
++                    <x><noise type="gaussian"><mean>0</mean><stddev>0.0000005</stddev><bias_mean>0.0000002</bias_mean></noise></x>
++                    <y><noise type="gaussian"><mean>0</mean><stddev>0.0000005</stddev><bias_mean>-0.0000002</bias_mean></noise></y>
++                    <z><noise type="gaussian"><mean>0</mean><stddev>0.0000005</stddev></noise></z>
++                </magnetometer>
++            </sensor>
+         </link>
+         <link name="d3k_center_antenna">
+             <pose relative_to="chassis">0.012 -0.006 0.09 0 0 0</pose>
+diff --git a/simulation/worlds/payload_manual_trilateration.sdf b/simulation/worlds/payload_manual_trilateration.sdf
+index d6153c724fb5841d158d00002f2933874bf2f13d..bfc2ecd2ddf7e3aabe5b2c3a8897eda460fe0db3 100644
+--- a/simulation/worlds/payload_manual_trilateration.sdf
++++ b/simulation/worlds/payload_manual_trilateration.sdf
+@@ -9,6 +9,23 @@
+         <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands" />
+         <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster" />
+         <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact" />
++        <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu" />
++        <plugin filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer">
++            <!-- Gazebo Harmonic keeps legacy Gauss/NED output by default. The
++                 payload adapter expects ROS-standard Tesla/ENU measurements. -->
++            <use_units_gauss>false</use_units_gauss>
++            <use_earth_frame_ned>false</use_earth_frame_ned>
++        </plugin>
++        <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
++            <render_engine>ogre2</render_engine>
++        </plugin>
++        <spherical_coordinates>
++            <surface_model>EARTH_WGS84</surface_model>
++            <latitude_deg>46.8139</latitude_deg>
++            <longitude_deg>-71.2080</longitude_deg>
++            <elevation>0</elevation>
++            <heading_deg>0</heading_deg>
++        </spherical_coordinates>
+         <light name="sun" type="directional">
+             <pose>0 0 8 0 0 0</pose>
+             <diffuse>0.9 0.9 0.9 1</diffuse>
+diff --git a/src/payload/application/imu/__init__.py b/src/payload/application/imu/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6056acec4d401233dc62b38d158ded136917ea3f
+--- /dev/null
++++ b/src/payload/application/imu/__init__.py
+@@ -0,0 +1,3 @@
++from payload.application.imu.calibration_service import ImuCalibrationService
++
++__all__ = ["ImuCalibrationService"]
+diff --git a/src/payload/application/imu/calibration_service.py b/src/payload/application/imu/calibration_service.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..37765d93913c934ffa9bbbca7743072fd27f8fa2
+--- /dev/null
++++ b/src/payload/application/imu/calibration_service.py
+@@ -0,0 +1,15 @@
++from __future__ import annotations
++
++from payload.domain.imu.calibration import ImuCalibrationResult, ImuCalibrator
++
++
++class ImuCalibrationService:
++    """Orchestrate an explicitly requested calibration/persistence operation."""
++
++    def __init__(self, calibrator: ImuCalibrator) -> None:
++        self._calibrator = calibrator
++
++    async def calibrate_and_save(self, *, duration_seconds: float = 5.0) -> ImuCalibrationResult:
++        if duration_seconds <= 0:
++            raise ValueError("duration_seconds must be positive")
++        return await self._calibrator.calibrate_and_save(duration_seconds)
+diff --git a/src/payload_manual_trilateration/application/positioning_runtime.py b/src/payload/application/positioning_runtime.py
+similarity index 93%
+rename from src/payload_manual_trilateration/application/positioning_runtime.py
+rename to src/payload/application/positioning_runtime.py
+index f562b8b83dd7fbd4d4d80caffc0e2b80ea708e56..d7f261ea91014b8920fe6a17c05b46620dbedfcd 100644
+--- a/src/payload_manual_trilateration/application/positioning_runtime.py
++++ b/src/payload/application/positioning_runtime.py
+@@ -8,6 +8,7 @@ from typing import AsyncIterator
+ import numpy as np
+ 
+ from payload.domain.body_velocity import BodyVelocity
++from payload.domain.imu.measurements import ImuEvent
+ from payload.domain.positioning.events import DistanceEvent, DistanceFailure
+ from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
+ from shared.contracts.geometry import PositionEstimate
+@@ -44,7 +45,7 @@ class RangeMotionPositioningSnapshot:
+ 
+ 
+ class RangeMotionPositioningRuntime:
+-    """Coordinate the joint UWB-range and translation-motion fusion filter."""
++    """Coordinate the joint UWB, inertial, and wheel-motion fusion filter."""
+ 
+     def __init__(
+         self,
+@@ -155,6 +156,16 @@ class RangeMotionPositioningRuntime:
+             self._latest_state = self._make_state_estimate(estimate)
+         return self.snapshot
+ 
++    def process_imu(self, event: ImuEvent) -> RangeMotionPositioningSnapshot:
++        """Apply one inertial or magnetic observation and refresh the planar state."""
++        estimate = self._estimator.update_imu(event)
++        estimate_is_new = estimate is not None and (self._latest is None or estimate.sequence > self._latest.sequence)
++        if estimate_is_new:
++            self._latest = estimate
++            self._last_event_sequence = estimate.sequence
++            self._latest_state = self._make_state_estimate(estimate)
++        return self.snapshot
++
+     async def consume(self, events: AsyncIterator[DistanceEvent]) -> None:
+         async for event in events:
+             self.process(event)
+diff --git a/src/payload/domain/imu/__init__.py b/src/payload/domain/imu/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d63e676dbe7b712fe0be68217aab780bf4b0bc3
+--- /dev/null
++++ b/src/payload/domain/imu/__init__.py
+@@ -0,0 +1,4 @@
++from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
++from payload.domain.imu.sensor import ImuSensor
++
++__all__ = ["AccelerometerSample", "GyroscopeSample", "ImuEvent", "ImuSensor", "MagnetometerSample"]
+diff --git a/src/payload/domain/imu/calibration.py b/src/payload/domain/imu/calibration.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..279f790732c176b00b83f3b3b5cf3ffacb56a542
+--- /dev/null
++++ b/src/payload/domain/imu/calibration.py
+@@ -0,0 +1,23 @@
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Protocol
++
++
++@dataclass(frozen=True, slots=True)
++class ImuCalibrationResult:
++    """Result reported by the selected IMU provider.
++
++    The Adafruit BNO08x API currently exposes only magnetometer accuracy via
++    ``calibration_status``. ``magnetometer_accuracy`` is therefore optional;
++    this result deliberately does not claim per-modality accuracy information
++    that the current driver cannot provide.
++    """
++
++    elapsed_seconds: float
++    magnetometer_accuracy: int | None
++    calibration_data_saved: bool
++
++
++class ImuCalibrator(Protocol):
++    async def calibrate_and_save(self, duration_seconds: float) -> ImuCalibrationResult: ...
+diff --git a/src/payload/domain/imu/measurements.py b/src/payload/domain/imu/measurements.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fe5b44216da7db68e0d3d23eee6d109263c4adc
+--- /dev/null
++++ b/src/payload/domain/imu/measurements.py
+@@ -0,0 +1,74 @@
++from __future__ import annotations
++
++import math
++from dataclasses import dataclass
++from typing import TypeAlias
++
++
++def _validate_vector(values: tuple[float, float, float], name: str) -> None:
++    if not isinstance(values, tuple) or len(values) != 3:
++        raise ValueError(f"{name} must be a tuple of three values")
++    if any(
++        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
++        for value in values
++    ):
++        raise ValueError(f"{name} must contain three finite values")
++
++
++def _validate_common(timestamp_monotonic_ns: int, sequence: int) -> None:
++    if (
++        isinstance(timestamp_monotonic_ns, bool)
++        or not isinstance(timestamp_monotonic_ns, int)
++        or timestamp_monotonic_ns < 0
++    ):
++        raise ValueError("timestamp_monotonic_ns must be a non-negative integer")
++    if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
++        raise ValueError("sequence must be a non-negative integer")
++
++
++@dataclass(frozen=True, slots=True)
++class AccelerometerSample:
++    """Calibrated acceleration in the IMU frame, including gravity, in m/s².
++
++    ``timestamp_monotonic_ns`` is the host monotonic time at which this
++    application first observed the report. The current Adafruit driver does
++    not expose the BNO085's report timestamp; a future driver extension can
++    supply source-derived timing without changing the event contract.
++    """
++
++    timestamp_monotonic_ns: int
++    sequence: int
++    acceleration_m_s2: tuple[float, float, float]
++
++    def __post_init__(self) -> None:
++        _validate_common(self.timestamp_monotonic_ns, self.sequence)
++        _validate_vector(self.acceleration_m_s2, "acceleration_m_s2")
++
++
++@dataclass(frozen=True, slots=True)
++class GyroscopeSample:
++    """Calibrated angular velocity in the IMU frame, in rad/s."""
++
++    timestamp_monotonic_ns: int
++    sequence: int
++    angular_velocity_rad_s: tuple[float, float, float]
++
++    def __post_init__(self) -> None:
++        _validate_common(self.timestamp_monotonic_ns, self.sequence)
++        _validate_vector(self.angular_velocity_rad_s, "angular_velocity_rad_s")
++
++
++@dataclass(frozen=True, slots=True)
++class MagnetometerSample:
++    """Calibrated magnetic field in the IMU frame, in microtesla (µT)."""
++
++    timestamp_monotonic_ns: int
++    sequence: int
++    magnetic_field_uT: tuple[float, float, float]
++
++    def __post_init__(self) -> None:
++        _validate_common(self.timestamp_monotonic_ns, self.sequence)
++        _validate_vector(self.magnetic_field_uT, "magnetic_field_uT")
++
++
++ImuEvent: TypeAlias = AccelerometerSample | GyroscopeSample | MagnetometerSample
+diff --git a/src/payload/domain/imu/sensor.py b/src/payload/domain/imu/sensor.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..890054ec271b11767d045c812eadd43776f48a1f
+--- /dev/null
++++ b/src/payload/domain/imu/sensor.py
+@@ -0,0 +1,16 @@
++from __future__ import annotations
++
++from collections.abc import AsyncIterator
++from typing import Protocol
++
++from payload.domain.imu.measurements import ImuEvent
++
++
++class ImuSensor(Protocol):
++    """Application-facing source of calibrated individual IMU measurements."""
++
++    async def start(self) -> None: ...
++
++    async def stop(self) -> None: ...
++
++    def events(self) -> AsyncIterator[ImuEvent]: ...
+diff --git a/src/payload/domain/positioning/events.py b/src/payload/domain/positioning/events.py
+index 3d36468bc62217582379e741a3009ebce9e6ec3c..553403b11adc11930fe81103737d568087df831f 100644
+--- a/src/payload/domain/positioning/events.py
++++ b/src/payload/domain/positioning/events.py
+@@ -14,6 +14,7 @@ class DistanceSample:
+     device_monotonic_us: int | None = None
+     epoch_us: int | None = None
+     received_at: float | None = None
++    received_at_monotonic_ns: int | None = None
+     status: int | None = None
+     quality_flags: int | None = None
+ 
+@@ -27,6 +28,7 @@ class DistanceFailure:
+     device_monotonic_us: int | None = None
+     epoch_us: int | None = None
+     received_at: float | None = None
++    received_at_monotonic_ns: int | None = None
+     status: int | None = None
+     quality_flags: int | None = None
+ 
+diff --git a/src/payload/domain/positioning/range_motion_eskf.py b/src/payload/domain/positioning/range_motion_eskf.py
+index 4ae370b190e99e0e36e81c25c5ea7d22e9781b95..7aa2712a54c971e9afa2497a62a6de53ee3fe651 100644
+--- a/src/payload/domain/positioning/range_motion_eskf.py
++++ b/src/payload/domain/positioning/range_motion_eskf.py
+@@ -8,6 +8,7 @@ from typing import Mapping
+ import numpy as np
+ 
+ from payload.domain.body_velocity import BodyVelocity
++from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
+ from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
+ from payload.domain.positioning.position_estimator import PositionEstimator
+ from shared.contracts.geometry import Position, PositionEstimate
+@@ -22,7 +23,7 @@ class _RangeRecord:
+ 
+ 
+ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+-    """Fuse asynchronous UWB ranges and translation-command motion constraints.
++    """Fuse asynchronous UWB ranges, IMU reports, and motion constraints.
+ 
+     The nominal state is ``[x, y, vx, vy, yaw, yaw_rate]`` in
+     ``vtol_gravity_aligned_frame``. UWB ranges update tag position; the known
+@@ -61,6 +62,10 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+         payload_to_tag_offset_xy_m: tuple[float, float] = (0.0, 0.0),
+         max_initialization_condition: float = 1e6,
+         max_iterations: int = 20,
++        imu_acceleration_noise_std_m_s2: float = 0.25,
++        imu_gyroscope_noise_std_rad_s: float = 0.03,
++        magnetometer_heading_noise_std_rad: float = 0.2,
++        magnetometer_norm_relative_tolerance: float = 0.35,
+     ) -> None:
+         if len(anchors) < 3:
+             raise ValueError("at least three anchors are required")
+@@ -77,6 +82,10 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+             ("initial_yaw_rate_std_rad_s", initial_yaw_rate_std_rad_s),
+             ("minimum_translation_observability_chi2", minimum_translation_observability_chi2),
+             ("max_initialization_condition", max_initialization_condition),
++            ("imu_acceleration_noise_std_m_s2", imu_acceleration_noise_std_m_s2),
++            ("imu_gyroscope_noise_std_rad_s", imu_gyroscope_noise_std_rad_s),
++            ("magnetometer_heading_noise_std_rad", magnetometer_heading_noise_std_rad),
++            ("magnetometer_norm_relative_tolerance", magnetometer_norm_relative_tolerance),
+         ):
+             if not math.isfinite(value) or value <= 0:
+                 raise ValueError(f"{name} must be finite and positive")
+@@ -114,6 +123,10 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+         self._range_std_m = float(range_std_m)
+         self._range_variance = self._range_std_m**2
+         self._acceleration_variance = float(acceleration_noise_std_m_s2) ** 2
++        self._imu_acceleration_variance = float(imu_acceleration_noise_std_m_s2) ** 2
++        self._imu_gyroscope_variance = float(imu_gyroscope_noise_std_rad_s) ** 2
++        self._magnetometer_heading_variance = float(magnetometer_heading_noise_std_rad) ** 2
++        self._magnetometer_norm_relative_tolerance = float(magnetometer_norm_relative_tolerance)
+         self._initial_velocity_variance = float(initial_velocity_std_m_s) ** 2
+         self._max_range_age_us = max_range_age_us
+         self._initialization_window_us = initialization_window_us
+@@ -139,6 +152,15 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+         self._last_motion_innovation_norm_m_s: float | None = None
+         self._max_initialization_condition = float(max_initialization_condition)
+         self._max_iterations = max_iterations
++        # The payload is modelled as planar and the IMU is mounted level with
++        # its axes aligned to the chassis. Accelerometer X/Y are therefore
++        # horizontal; Z (which includes gravity) is not integrated.
++        self._last_acceleration_body_xy: np.ndarray | None = None
++        self._latest_magnetometer_heading: float | None = None
++        self._magnetic_yaw_offset: float | None = None
++        self._magnetic_field_norm_reference: float | None = None
++        self.rejected_imu_out_of_order = 0
++        self.rejected_magnetic_measurements = 0
+ 
+         self._bootstrap_ranges: dict[str, _RangeRecord] = {}
+         self._last_sequence_by_anchor: dict[str, int] = {}
+@@ -281,6 +303,132 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+             self._pending_motion_velocity = self._body_velocity
+         return self._publish_estimate(event, residual_m=self._last_innovation_abs, quality=self._quality())
+ 
++    def update_imu(self, event: ImuEvent) -> PositionEstimate | None:
++        """Fuse one calibrated individual IMU report.
++
++        In this first implementation, timestamps are host-monotonic observation
++        times. The planar model assumes the IMU axes are aligned with a level
++        chassis; accelerometer X/Y are therefore horizontal and Z (which
++        includes gravity) is not integrated. A later BNO08x driver extension
++        can provide report-derived timestamps through the same event field.
++        """
++        if not isinstance(event, (AccelerometerSample, GyroscopeSample, MagnetometerSample)):
++            raise TypeError("event must be an IMU measurement")
++        timestamp_us = event.timestamp_monotonic_ns // 1_000
++
++        if self.initialized:
++            assert self._state_time_us is not None
++            if timestamp_us < self._state_time_us:
++                self.rejected_imu_out_of_order += 1
++                return self._latest_estimate
++
++            latest_range_us = max((record.timestamp_us for record in self._accepted_ranges.values()), default=None)
++            if latest_range_us is None or timestamp_us - latest_range_us > self._max_range_age_us:
++                self._reset_filter()
++                self._status = "waiting_for_fresh_ranges"
++                return None
++            # Advance using the previous sample-and-hold input before replacing
++            # it with the new report at this timestamp.
++            self._predict_to(timestamp_us)
++
++        if isinstance(event, AccelerometerSample):
++            # The IMU is aligned to a level chassis in the current planar model.
++            # Gravity is retained in Z and does not enter the horizontal state.
++            self._last_acceleration_body_xy = np.asarray(event.acceleration_m_s2[:2], dtype=float)
++        elif isinstance(event, GyroscopeSample):
++            if self.initialized:
++                self._scalar_measurement_update(
++                    state_index=5,
++                    measurement=float(event.angular_velocity_rad_s[2]),
++                    variance=self._imu_gyroscope_variance,
++                    gate_sigma=self._outlier_gate_sigma,
++                )
++        elif isinstance(event, MagnetometerSample):
++            field = np.asarray(event.magnetic_field_uT, dtype=float)
++            magnitude = float(np.linalg.norm(field))
++            if not math.isfinite(magnitude) or magnitude < 1e-6:
++                self.rejected_magnetic_measurements += 1
++                return self._latest_estimate
++            if self._magnetic_field_norm_reference is None:
++                self._magnetic_field_norm_reference = magnitude
++            relative_error = abs(magnitude - self._magnetic_field_norm_reference) / self._magnetic_field_norm_reference
++            if relative_error > self._magnetometer_norm_relative_tolerance:
++                self.rejected_magnetic_measurements += 1
++                return self._latest_estimate
++            # For a level chassis with +X forward, this is the planar magnetic
++            # heading. The arbitrary magnetic-north alignment is calibrated
++            # against the VTOL frame when yaw first becomes observable.
++            self._latest_magnetometer_heading = math.atan2(-float(field[1]), float(field[0]))
++            if self.initialized:
++                self._update_magnetic_heading()
++
++        if not self.initialized or self._latest_estimate is None:
++            return self._latest_estimate
++
++        # Publish an updated estimate even between UWB observations. UWB range
++        # freshness remains enforced above; IMU alone cannot keep a stale fix alive.
++        self._sequence += 1
++        previous = self._latest_estimate
++        self._latest_estimate = PositionEstimate(
++            position=Position(float(self._state[0]), float(self._state[1]), self._tag_height_m),
++            residual_m=previous.residual_m,
++            anchor_ids=tuple(sorted(self._accepted_ranges)),
++            sequence=self._sequence,
++            device_monotonic_us=None,
++            epoch_us=None,
++            received_at=time.monotonic(),
++            covariance_xy_m2=(
++                float(self._covariance[0, 0]),
++                float(self._covariance[0, 1]),
++                float(self._covariance[1, 1]),
++            ),
++            quality=self._quality(),
++        )
++        return self._latest_estimate
++
++    def _scalar_measurement_update(
++        self,
++        *,
++        state_index: int,
++        measurement: float,
++        variance: float,
++        gate_sigma: float,
++    ) -> bool:
++        assert self._state is not None and self._covariance is not None
++        if not math.isfinite(measurement):
++            return False
++        jacobian = np.zeros((1, 6), dtype=float)
++        jacobian[0, state_index] = 1.0
++        innovation = measurement - float(self._state[state_index])
++        innovation_variance = float((jacobian @ self._covariance @ jacobian.T)[0, 0] + variance)
++        if not math.isfinite(innovation_variance) or innovation_variance <= 0:
++            return False
++        if abs(innovation) > gate_sigma * math.sqrt(innovation_variance):
++            return False
++        gain = (self._covariance @ jacobian.T) / innovation_variance
++        self._state = self._state + gain[:, 0] * innovation
++        self._state[4] = _wrap(float(self._state[4]))
++        identity_minus_kh = np.eye(6) - gain @ jacobian
++        self._covariance = identity_minus_kh @ self._covariance @ identity_minus_kh.T + variance * (gain @ gain.T)
++        self._covariance = self._symmetrize_and_floor(self._covariance)
++        return True
++
++    def _update_magnetic_heading(self) -> bool:
++        if not self._yaw_initialized or self._latest_magnetometer_heading is None:
++            return False
++        assert self._state is not None
++        if self._magnetic_yaw_offset is None:
++            self._magnetic_yaw_offset = _wrap(float(self._state[4]) - self._latest_magnetometer_heading)
++            return False
++        measured_yaw = _wrap(self._latest_magnetometer_heading + self._magnetic_yaw_offset)
++        innovation = _wrap(measured_yaw - float(self._state[4]))
++        return self._scalar_measurement_update(
++            state_index=4,
++            measurement=float(self._state[4]) + innovation,
++            variance=self._magnetometer_heading_variance,
++            gate_sigma=self._outlier_gate_sigma,
++        )
++
+     def _collect_initial_range(self, event: DistanceSample, timestamp_us: int) -> None:
+         self._bootstrap_ranges[event.anchor_id] = _RangeRecord(
+             float(event.distance_m), int(event.sequence), timestamp_us, event
+@@ -413,7 +561,9 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+         dt2 = dt * dt
+         dt3 = dt2 * dt
+         dt4 = dt2 * dt2
+-        q = self._acceleration_variance
++        q = self._acceleration_variance + (
++            self._imu_acceleration_variance if self._last_acceleration_body_xy is not None else 0.0
++        )
+         process_noise = np.zeros((6, 6), dtype=float)
+         process_noise[:4, :4] = q * np.array(
+             [
+@@ -430,6 +580,18 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+             dtype=float,
+         )
+         self._state = transition @ self._state
++        if self._yaw_initialized and self._last_acceleration_body_xy is not None:
++            cosine = math.cos(float(self._state[4]))
++            sine = math.sin(float(self._state[4]))
++            acceleration_world = np.array(
++                [
++                    cosine * self._last_acceleration_body_xy[0] - sine * self._last_acceleration_body_xy[1],
++                    sine * self._last_acceleration_body_xy[0] + cosine * self._last_acceleration_body_xy[1],
++                ],
++                dtype=float,
++            )
++            self._state[:2] += 0.5 * acceleration_world * dt2
++            self._state[2:4] += acceleration_world * dt
+         self._state[4] = _wrap(float(self._state[4]))
+         self._covariance = transition @ self._covariance @ transition.T + process_noise
+         self._covariance = self._symmetrize_and_floor(self._covariance)
+@@ -549,6 +711,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+             self._covariance[4, 4] = max(yaw_variance, math.radians(1.0) ** 2)
+             self._covariance = self._symmetrize_and_floor(self._covariance)
+             self._yaw_initialized = True
++            if self._latest_magnetometer_heading is not None:
++                self._magnetic_yaw_offset = _wrap(yaw - self._latest_magnetometer_heading)
+             cosine = math.cos(yaw)
+             sine = math.sin(yaw)
+             rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=float)
+@@ -669,6 +833,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+         self._pending_motion_timestamp_us = None
+         self._pending_motion_velocity = None
+         self._last_motion_innovation_norm_m_s = None
++        self._magnetic_yaw_offset = None
+         self._latest_estimate = None
+         self._accepted_ranges.clear()
+         self._bootstrap_ranges.clear()
+@@ -676,6 +841,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
+ 
+     @staticmethod
+     def _event_timestamp_us(event: DistanceSample | DistanceFailure) -> int:
++        if event.received_at_monotonic_ns is not None:
++            return int(event.received_at_monotonic_ns // 1_000)
+         if event.device_monotonic_us is not None:
+             return int(event.device_monotonic_us)
+         if event.received_at is not None:
+diff --git a/src/payload/infrastructure/configuration.py b/src/payload/infrastructure/configuration.py
+index 8fd36952ee9a5369ece7b4dd03e98d10dbcba9b4..9abb82dee7d8abe7e41d8c1767698f1a03904403 100644
+--- a/src/payload/infrastructure/configuration.py
++++ b/src/payload/infrastructure/configuration.py
+@@ -13,6 +13,7 @@ from payload.domain.motor_response import (
+     SimpleDeadzoneMotorResponse,
+ )
+ from payload.domain.wheel_geometry import WheelTransform2D
++from payload.infrastructure.imu.configuration import ImuConfiguration, parse_imu_configuration
+ from shared.infrastructure.configuration import integer, non_empty_string, positive_number
+ 
+ 
+@@ -213,6 +214,7 @@ def parse_payload_runtime_fields(
+         "uwb_retries": ranging.get("retries"),
+         "baudrate": raw.get("baudrate", 460800),
+         "ready_timeout_s": raw.get("ready_timeout_s", 10.0),
++        "imu": parse_imu_configuration(raw.get("imu")),
+     }
+     return raw, common_fields
+ 
+@@ -233,6 +235,7 @@ class PayloadRuntimeConfigurationValidation:
+     uwb_retries: int | None
+     baudrate: int
+     ready_timeout_s: float
++    imu: ImuConfiguration | None
+ 
+     @property
+     def uwb_target_ids(self) -> tuple[int, ...]:
+@@ -354,6 +357,7 @@ class PayloadRuntimeConfiguration(PayloadRuntimeConfigurationValidation):
+     uwb_retries: int | None = None
+     baudrate: int = 460800
+     ready_timeout_s: float = 10.0
++    imu: ImuConfiguration | None = None
+     simulated_undock_confirmation_s: float | None = None
+     simulated_dock_confirmation_s: float | None = None
+ 
+diff --git a/src/payload/infrastructure/d3kble/distance_sensor.py b/src/payload/infrastructure/d3kble/distance_sensor.py
+index 20c0c9ccbe047bb83b5ba6031902639c9d8b95ac..e76a33acb7bb5feaff071d024009b291a911423a 100644
+--- a/src/payload/infrastructure/d3kble/distance_sensor.py
++++ b/src/payload/infrastructure/d3kble/distance_sensor.py
+@@ -107,6 +107,7 @@ class D3kbleDistanceSensor(DistanceSensor):
+                         device_monotonic_us=getattr(failure, "device_monotonic_us", None),
+                         epoch_us=getattr(failure, "epoch_us", None),
+                         received_at=getattr(failure, "received_at", None),
++                        received_at_monotonic_ns=time.monotonic_ns(),
+                         status=getattr(failure, "status", None),
+                         quality_flags=getattr(failure, "quality_flags", None),
+                     ),
+@@ -152,6 +153,7 @@ class D3kbleDistanceSensor(DistanceSensor):
+                         device_monotonic_us=getattr(measurement, "device_monotonic_us", None),
+                         epoch_us=getattr(measurement, "epoch_us", None),
+                         received_at=getattr(measurement, "received_at", None),
++                        received_at_monotonic_ns=time.monotonic_ns(),
+                         status=getattr(measurement, "status", None),
+                         quality_flags=getattr(measurement, "quality_flags", None),
+                     )
+@@ -162,6 +164,7 @@ class D3kbleDistanceSensor(DistanceSensor):
+                         device_monotonic_us=getattr(measurement, "device_monotonic_us", None),
+                         epoch_us=getattr(measurement, "epoch_us", None),
+                         received_at=getattr(measurement, "received_at", None),
++                        received_at_monotonic_ns=time.monotonic_ns(),
+                         status=getattr(measurement, "status", None),
+                         quality_flags=getattr(measurement, "quality_flags", None),
+                         reason=FailureReason(
+diff --git a/src/payload/infrastructure/imu/__init__.py b/src/payload/infrastructure/imu/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c4c1b34178b359fc95e9560aa006b871a9cdb50
+--- /dev/null
++++ b/src/payload/infrastructure/imu/__init__.py
+@@ -0,0 +1,17 @@
++from payload.infrastructure.imu.configuration import (
++    Bno085ImuConfiguration,
++    GazeboImuConfiguration,
++    ImuConfiguration,
++    ImuReportRates,
++    parse_imu_configuration,
++)
++from payload.infrastructure.imu.factory import create_imu_sensor
++
++__all__ = [
++    "Bno085ImuConfiguration",
++    "GazeboImuConfiguration",
++    "ImuConfiguration",
++    "ImuReportRates",
++    "create_imu_sensor",
++    "parse_imu_configuration",
++]
+diff --git a/src/payload/infrastructure/imu/bno085_sensor.py b/src/payload/infrastructure/imu/bno085_sensor.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..cbdfb257cbf3ed2c952961af826749ae84fda257
+--- /dev/null
++++ b/src/payload/infrastructure/imu/bno085_sensor.py
+@@ -0,0 +1,232 @@
++from __future__ import annotations
++
++import asyncio
++import importlib
++import math
++import threading
++import time
++from collections.abc import AsyncIterator
++from typing import Any
++
++from loguru import logger
++
++from payload.domain.imu.calibration import ImuCalibrationResult
++from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
++from payload.infrastructure.imu.configuration import Bno085ImuConfiguration
++
++
++class Bno085Sensor:
++    """Adafruit BNO08x I²C adapter.
++
++    The first-stage Adafruit library does not expose SH-2 report timestamps.
++    Events are therefore stamped with host monotonic time when the cached
++    library value is polled. A later driver fork can replace this timestamp
++    source without changing the domain event API.
++    """
++
++    def __init__(self, config: Bno085ImuConfiguration, *, queue_size: int = 512) -> None:
++        self._config = config
++        self._queue_size = queue_size
++        self._queue: asyncio.Queue[ImuEvent | None] | None = None
++        self._loop: asyncio.AbstractEventLoop | None = None
++        self._thread: threading.Thread | None = None
++        self._stop = threading.Event()
++        self._ready = threading.Event()
++        self._startup_error: BaseException | None = None
++        self._running = False
++        self._sequences = {"acceleration": 0, "gyro": 0, "magnetic": 0}
++        self.dropped_events = 0
++        self._bus: Any = None
++        self._device: Any = None
++
++    async def start(self) -> None:
++        if self._running:
++            return
++        self._loop = asyncio.get_running_loop()
++        self._queue = asyncio.Queue(maxsize=self._queue_size)
++        self._stop.clear()
++        self._ready.clear()
++        self._startup_error = None
++        self._thread = threading.Thread(target=self._worker, name="payload-bno085", daemon=True)
++        self._thread.start()
++        ready = await asyncio.to_thread(self._ready.wait, 15.0)
++        if not ready:
++            self._stop.set()
++            thread = self._thread
++            if thread is not None:
++                await asyncio.to_thread(thread.join, 3.0)
++                if thread.is_alive():
++                    raise TimeoutError("BNO085 initialization timed out and worker did not stop")
++            self._thread = None
++            raise TimeoutError("BNO085 initialization timed out")
++        if self._startup_error is not None:
++            self._stop.set()
++            await self.stop()
++            raise RuntimeError("Could not initialize BNO085") from self._startup_error
++        self._running = True
++        logger.info("BNO085 ready on I²C address 0x{:02X}", self._config.address)
++
++    async def stop(self) -> None:
++        self._stop.set()
++        thread = self._thread
++        if thread is not None:
++            await asyncio.to_thread(thread.join, 3.0)
++            if thread.is_alive():
++                raise TimeoutError("BNO085 worker did not stop")
++        self._thread = None
++        self._running = False
++        if self._queue is not None:
++            self._offer(None)
++
++    async def events(self) -> AsyncIterator[ImuEvent]:
++        if self._queue is None:
++            raise RuntimeError("BNO085 must be started before consuming events")
++        while True:
++            event = await self._queue.get()
++            if event is None:
++                return
++            yield event
++
++    async def calibrate_and_save(self, duration_seconds: float) -> ImuCalibrationResult:
++        if self._running:
++            raise RuntimeError("calibration must run before starting the BNO085 event worker")
++        if duration_seconds <= 0 or not math.isfinite(duration_seconds):
++            raise ValueError("duration_seconds must be finite and positive")
++        return await asyncio.to_thread(self._calibrate_and_save_sync, duration_seconds)
++
++    def _create_device(self) -> tuple[Any, Any]:
++        board = importlib.import_module("board")
++        busio = importlib.import_module("busio")
++        bno08x = importlib.import_module("adafruit_bno08x")
++        bno08x_i2c = importlib.import_module("adafruit_bno08x.i2c")
++        bus = busio.I2C(board.SCL, board.SDA, frequency=self._config.i2c_frequency_hz)
++        try:
++            device = bno08x_i2c.BNO08X_I2C(bus, address=self._config.address)
++            for feature, rate in (
++                (bno08x.BNO_REPORT_ACCELEROMETER, self._config.reports.accelerometer_hz),
++                (bno08x.BNO_REPORT_GYROSCOPE, self._config.reports.gyroscope_hz),
++                (bno08x.BNO_REPORT_MAGNETOMETER, self._config.reports.magnetometer_hz),
++            ):
++                device.enable_feature(feature, round(1_000_000 / rate))
++        except BaseException:
++            bus.deinit()
++            raise
++        return bus, device
++
++    @staticmethod
++    def _read_latest(device: Any, property_name: str) -> tuple[float, float, float] | None:
++        """Read one cached Adafruit property, tolerating its initial no-report state."""
++        missing_report_messages = {
++            "acceleration": "No accel report found",
++            "gyro": "No gyro report found",
++            "magnetic": "No magfield report found",
++        }
++        try:
++            value = getattr(device, property_name)
++        except RuntimeError as exc:
++            if str(exc).startswith(missing_report_messages[property_name]):
++                return None
++            raise
++        if value is None:
++            return None
++        return tuple(float(component) for component in value)
++
++    def _worker(self) -> None:
++        try:
++            self._bus, self._device = self._create_device()
++        except BaseException as exc:
++            self._startup_error = exc
++            self._ready.set()
++            return
++
++        self._ready.set()
++        intervals = {
++            "acceleration": 1.0 / self._config.reports.accelerometer_hz,
++            "gyro": 1.0 / self._config.reports.gyroscope_hz,
++            "magnetic": 1.0 / self._config.reports.magnetometer_hz,
++        }
++        due = {name: time.monotonic() for name in intervals}
++        properties = {
++            "acceleration": ("acceleration", AccelerometerSample),
++            "gyro": ("gyro", GyroscopeSample),
++            "magnetic": ("magnetic", MagnetometerSample),
++        }
++        try:
++            while not self._stop.is_set():
++                now = time.monotonic()
++                for name, interval in intervals.items():
++                    if now < due[name]:
++                        continue
++                    due[name] = max(due[name] + interval, now + interval * 0.05)
++                    property_name, event_type = properties[name]
++                    vector = self._read_latest(self._device, property_name)
++                    if vector is None:
++                        continue
++                    timestamp = time.monotonic_ns()
++                    self._sequences[name] += 1
++                    event = event_type(timestamp, self._sequences[name], vector)
++                    self._enqueue_from_thread(event)
++                next_due = min(due.values())
++                self._stop.wait(max(0.0005, min(0.005, next_due - time.monotonic())))
++        except BaseException:
++            if not self._stop.is_set():
++                logger.exception("BNO085 acquisition worker failed")
++                loop = self._loop
++                if loop is not None and not loop.is_closed():
++                    loop.call_soon_threadsafe(self._offer, None)
++        finally:
++            if self._bus is not None:
++                try:
++                    self._bus.deinit()
++                except Exception:
++                    logger.debug("BNO085 I²C bus deinitialization failed", exc_info=True)
++                self._bus = None
++            self._device = None
++
++    def _enqueue_from_thread(self, event: ImuEvent) -> None:
++        loop = self._loop
++        if loop is None or loop.is_closed():
++            return
++        try:
++            loop.call_soon_threadsafe(self._offer, event)
++        except RuntimeError:
++            return
++
++    def _offer(self, event: ImuEvent | None) -> None:
++        queue = self._queue
++        if queue is None:
++            return
++        if queue.full():
++            self.dropped_events += 1
++            try:
++                queue.get_nowait()
++            except asyncio.QueueEmpty:
++                pass
++        queue.put_nowait(event)
++
++    def _calibrate_and_save_sync(self, duration_seconds: float) -> ImuCalibrationResult:
++        bus = None
++        try:
++            bus, device = self._create_device()
++            device.begin_calibration()
++            started = time.monotonic()
++            deadline = started + duration_seconds
++            # Access calibrated reports while the SH-2 calibration process runs;
++            # this drains the BNO085's I²C report queue in the same thread.
++            while time.monotonic() < deadline:
++                # The library raises until the first report of each enabled
++                # feature arrives. Treat that initial warm-up as normal.
++                self._read_latest(device, "acceleration")
++                self._read_latest(device, "gyro")
++                self._read_latest(device, "magnetic")
++                time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
++            accuracy = int(device.calibration_status)
++            device.save_calibration_data()
++            return ImuCalibrationResult(
++                elapsed_seconds=time.monotonic() - started,
++                magnetometer_accuracy=accuracy,
++                calibration_data_saved=True,
++            )
++        finally:
++            if bus is not None:
++                bus.deinit()
+diff --git a/src/payload/infrastructure/imu/configuration.py b/src/payload/infrastructure/imu/configuration.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5dfd62d0265a0d4e17eaa232898fc14254015099
+--- /dev/null
++++ b/src/payload/infrastructure/imu/configuration.py
+@@ -0,0 +1,101 @@
++from __future__ import annotations
++
++import math
++from dataclasses import dataclass
++from typing import Any, Literal, TypeAlias
++
++
++@dataclass(frozen=True, slots=True)
++class ImuReportRates:
++    accelerometer_hz: int = 100
++    gyroscope_hz: int = 100
++    magnetometer_hz: int = 50
++
++
++@dataclass(frozen=True, slots=True)
++class GazeboImuConfiguration:
++    type: Literal["gazebo"]
++    inertial_topic: str
++    magnetic_field_topic: str
++    reports: ImuReportRates
++
++
++@dataclass(frozen=True, slots=True)
++class Bno085ImuConfiguration:
++    type: Literal["bno085"]
++    address: int = 0x4A
++    i2c_frequency_hz: int = 400_000
++    reports: ImuReportRates = ImuReportRates()
++
++
++ImuConfiguration: TypeAlias = GazeboImuConfiguration | Bno085ImuConfiguration
++
++
++def parse_imu_configuration(raw: Any, *, section: str = "imu") -> ImuConfiguration | None:
++    """Parse a provider-specific IMU configuration shared by payload entry points."""
++    if raw is None:
++        return None
++    if not isinstance(raw, dict):
++        raise ValueError(f"{section} must be an object")
++
++    imu_type = raw.get("type")
++    if imu_type not in {"gazebo", "bno085"}:
++        raise ValueError(f"{section}.type must be 'gazebo' or 'bno085'")
++
++    reports_raw = raw.get("reports_hz", {})
++    if not isinstance(reports_raw, dict):
++        raise ValueError(f"{section}.reports_hz must be an object")
++    reports = ImuReportRates(
++        accelerometer_hz=_rate(reports_raw, "accelerometer", 100, section),
++        gyroscope_hz=_rate(reports_raw, "gyroscope", 100, section),
++        magnetometer_hz=_rate(reports_raw, "magnetometer", 50, section),
++    )
++    unexpected_report_keys = reports_raw.keys() - {"accelerometer", "gyroscope", "magnetometer"}
++    if unexpected_report_keys:
++        raise ValueError(f"{section}.reports_hz has unsupported field(s): {', '.join(sorted(unexpected_report_keys))}")
++
++    if imu_type == "gazebo":
++        allowed = {"type", "topics", "reports_hz"}
++        unexpected = raw.keys() - allowed
++        if unexpected:
++            raise ValueError(f"{section} has unsupported field(s): {', '.join(sorted(unexpected))}")
++        topics = raw.get("topics")
++        if not isinstance(topics, dict):
++            raise ValueError(f"{section}.topics must be an object")
++        if topics.keys() - {"inertial", "magnetic_field"}:
++            raise ValueError(f"{section}.topics contains unsupported fields")
++        inertial = topics.get("inertial")
++        magnetic = topics.get("magnetic_field")
++        if not isinstance(inertial, str) or not inertial.strip():
++            raise ValueError(f"{section}.topics.inertial must be a non-empty string")
++        if not isinstance(magnetic, str) or not magnetic.strip():
++            raise ValueError(f"{section}.topics.magnetic_field must be a non-empty string")
++        return GazeboImuConfiguration("gazebo", inertial, magnetic, reports)
++
++    allowed = {"type", "i2c", "reports_hz"}
++    unexpected = raw.keys() - allowed
++    if unexpected:
++        raise ValueError(f"{section} has unsupported field(s): {', '.join(sorted(unexpected))}")
++    i2c = raw.get("i2c", {})
++    if not isinstance(i2c, dict):
++        raise ValueError(f"{section}.i2c must be an object")
++    if i2c.keys() - {"address", "frequency_hz"}:
++        raise ValueError(f"{section}.i2c contains unsupported fields")
++    address_raw = i2c.get("address", "0x4A")
++    try:
++        address = int(address_raw, 0) if isinstance(address_raw, str) else int(address_raw)
++    except (TypeError, ValueError) as exc:
++        raise ValueError(f"{section}.i2c.address must be an integer or hexadecimal string") from exc
++    if isinstance(address_raw, bool) or address not in {0x4A, 0x4B}:
++        raise ValueError(f"{section}.i2c.address must be 0x4A or 0x4B")
++    frequency = i2c.get("frequency_hz", 400_000)
++    if isinstance(frequency, bool) or not isinstance(frequency, int) or not 10_000 <= frequency <= 1_000_000:
++        raise ValueError(f"{section}.i2c.frequency_hz must be an integer in [10000, 1000000]")
++    return Bno085ImuConfiguration("bno085", address, frequency, reports)
++
++
++def _rate(raw: dict[str, Any], key: str, default: int, section: str) -> int:
++    value = raw.get(key, default)
++    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1000:
++        raise ValueError(f"{section}.reports_hz.{key} must be an integer in [1, 1000]")
++    return value
+diff --git a/src/payload/infrastructure/imu/factory.py b/src/payload/infrastructure/imu/factory.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..565ce3faf5441a00d96c0240a63846212e9d07a3
+--- /dev/null
++++ b/src/payload/infrastructure/imu/factory.py
+@@ -0,0 +1,12 @@
++from payload.domain.imu.sensor import ImuSensor
++from payload.infrastructure.imu.bno085_sensor import Bno085Sensor
++from payload.infrastructure.imu.configuration import Bno085ImuConfiguration, GazeboImuConfiguration, ImuConfiguration
++from payload.infrastructure.imu.gazebo_sensor import GazeboImuSensor
++
++
++def create_imu_sensor(config: ImuConfiguration) -> ImuSensor:
++    if isinstance(config, GazeboImuConfiguration):
++        return GazeboImuSensor(config)
++    if isinstance(config, Bno085ImuConfiguration):
++        return Bno085Sensor(config)
++    raise TypeError(f"unsupported IMU configuration: {type(config).__name__}")
+diff --git a/src/payload/infrastructure/imu/gazebo_sensor.py b/src/payload/infrastructure/imu/gazebo_sensor.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..29a638c6053e2f506bf7fa1ddf5383943c828daa
+--- /dev/null
++++ b/src/payload/infrastructure/imu/gazebo_sensor.py
+@@ -0,0 +1,178 @@
++from __future__ import annotations
++
++import asyncio
++import threading
++import time
++from collections.abc import AsyncIterator
++from typing import Any
++
++from loguru import logger
++
++from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
++from payload.infrastructure.imu.configuration import GazeboImuConfiguration
++
++
++class GazeboImuSensor:
++    """ROS 2 adapter for Gazebo IMU and magnetometer topics.
++
++    The IMU message orientation is deliberately ignored. Acceleration remains
++    gravity-inclusive, and magnetic-field values are converted from Tesla to
++    microtesla to match the BNO085 adapter.
++    """
++
++    def __init__(self, config: GazeboImuConfiguration, *, queue_size: int = 512) -> None:
++        self._config = config
++        self._queue_size = queue_size
++        self._queue: asyncio.Queue[ImuEvent | None] | None = None
++        self._loop: asyncio.AbstractEventLoop | None = None
++        self._node: Any = None
++        self._executor: Any = None
++        self._thread: threading.Thread | None = None
++        self._rclpy: Any = None
++        self._rclpy_initialized_here = False
++        self._sequences = {"acceleration": 0, "gyro": 0, "magnetic": 0}
++        self.dropped_events = 0
++        self._running = False
++
++    async def start(self) -> None:
++        if self._running:
++            return
++        self._loop = asyncio.get_running_loop()
++        self._queue = asyncio.Queue(maxsize=self._queue_size)
++        # Set this before starting the executor thread so it cannot observe a
++        # false startup state and exit before start() resumes.
++        self._running = True
++        try:
++            await asyncio.to_thread(self._open_ros)
++        except BaseException:
++            self._running = False
++            raise
++
++    def _open_ros(self) -> None:
++        import rclpy
++        from rclpy.executors import SingleThreadedExecutor
++        from rclpy.node import Node
++        from rclpy.qos import qos_profile_sensor_data
++        from sensor_msgs.msg import Imu, MagneticField
++
++        self._rclpy = rclpy
++        if not rclpy.ok():
++            rclpy.init()
++            self._rclpy_initialized_here = True
++        outer = self
++
++        class ImuNode(Node):
++            def __init__(self) -> None:
++                super().__init__("payload_gazebo_imu")
++                self.create_subscription(Imu, outer._config.inertial_topic, self.on_imu, qos_profile_sensor_data)
++                self.create_subscription(
++                    MagneticField, outer._config.magnetic_field_topic, self.on_magnetic, qos_profile_sensor_data
++                )
++
++            def on_imu(self, message: Any) -> None:
++                outer._handle_imu_message(message)
++
++            def on_magnetic(self, message: Any) -> None:
++                outer._handle_magnetic_message(message)
++
++        self._node = ImuNode()
++        self._executor = SingleThreadedExecutor()
++        self._executor.add_node(self._node)
++        self._thread = threading.Thread(target=self._spin, name="payload-gazebo-imu", daemon=True)
++        self._thread.start()
++
++    def _handle_imu_message(self, message: Any) -> None:
++        timestamp = time.monotonic_ns()
++        self._sequences["acceleration"] += 1
++        self._sequences["gyro"] += 1
++        self._offer_from_thread(
++            AccelerometerSample(
++                timestamp,
++                self._sequences["acceleration"],
++                (message.linear_acceleration.x, message.linear_acceleration.y, message.linear_acceleration.z),
++            )
++        )
++        self._offer_from_thread(
++            GyroscopeSample(
++                timestamp,
++                self._sequences["gyro"],
++                (message.angular_velocity.x, message.angular_velocity.y, message.angular_velocity.z),
++            )
++        )
++
++    def _handle_magnetic_message(self, message: Any) -> None:
++        self._sequences["magnetic"] += 1
++        scale = 1_000_000.0  # ROS MagneticField is Tesla; domain uses µT.
++        self._offer_from_thread(
++            MagnetometerSample(
++                time.monotonic_ns(),
++                self._sequences["magnetic"],
++                (
++                    message.magnetic_field.x * scale,
++                    message.magnetic_field.y * scale,
++                    message.magnetic_field.z * scale,
++                ),
++            )
++        )
++
++    def _spin(self) -> None:
++        try:
++            while self._running:
++                self._executor.spin_once(timeout_sec=0.1)
++        except Exception:
++            if self._running:
++                logger.exception("Gazebo IMU ROS executor failed")
++                self._offer_from_thread_safely(None)
++
++    def _offer_from_thread(self, event: ImuEvent) -> None:
++        loop = self._loop
++        if loop is not None and not loop.is_closed():
++            loop.call_soon_threadsafe(self._offer, event)
++
++    def _offer_from_thread_safely(self, event: ImuEvent | None) -> None:
++        loop = self._loop
++        if loop is not None and not loop.is_closed():
++            try:
++                loop.call_soon_threadsafe(self._offer, event)
++            except RuntimeError:
++                pass
++
++    def _offer(self, event: ImuEvent | None) -> None:
++        queue = self._queue
++        if queue is None:
++            return
++        if queue.full():
++            self.dropped_events += 1
++            try:
++                queue.get_nowait()
++            except asyncio.QueueEmpty:
++                pass
++        queue.put_nowait(event)
++
++    async def events(self) -> AsyncIterator[ImuEvent]:
++        if self._queue is None:
++            raise RuntimeError("Gazebo IMU must be started before consuming events")
++        while True:
++            event = await self._queue.get()
++            if event is None:
++                return
++            yield event
++
++    async def stop(self) -> None:
++        self._running = False
++        if self._executor is not None:
++            await asyncio.to_thread(self._executor.shutdown, timeout_sec=1.0)
++        if self._thread is not None:
++            await asyncio.to_thread(self._thread.join, 2.0)
++            if self._thread.is_alive():
++                raise TimeoutError("Gazebo IMU executor did not stop")
++            self._thread = None
++        if self._node is not None:
++            self._node.destroy_node()
++            self._node = None
++        self._executor = None
++        if self._rclpy_initialized_here and self._rclpy is not None:
++            if self._rclpy.ok():
++                self._rclpy.shutdown()
++            self._rclpy_initialized_here = False
++        self._offer(None)
+diff --git a/src/payload/main.py b/src/payload/main.py
+index 2a5016db3df95928281d078b5317a97e1af9fac1..33c6e356d5f0843a3abf82c2ec46375647361d00 100644
+--- a/src/payload/main.py
++++ b/src/payload/main.py
+@@ -6,8 +6,11 @@ from pathlib import Path
+ import click
+ from loguru import logger
+ 
++from payload.application.imu.calibration_service import ImuCalibrationService
+ from payload.composition import build_payload_application
+ from payload.infrastructure.configuration import PayloadRuntimeConfiguration
++from payload.infrastructure.imu.bno085_sensor import Bno085Sensor
++from payload.infrastructure.imu.configuration import Bno085ImuConfiguration
+ from shared.application import run_application
+ 
+ 
+@@ -19,9 +22,35 @@ from shared.application import run_application
+     type=click.Path(exists=True, dir_okay=False, path_type=Path),
+     help="Path to the payload hardware/runtime JSON configuration",
+ )
++@click.option(
++    "--imu-calibrate",
++    is_flag=True,
++    help="Run the IMU calibration/persistence maintenance operation and exit",
++)
++@click.option(
++    "--imu-calibration-duration-s",
++    type=click.FloatRange(min=1.0, max=120.0),
++    default=10.0,
++    show_default=True,
++    help="Duration for which BNO085 dynamic calibration collects sensor reports",
++)
+ @logger.catch(reraise=True)
+-def main(config_path: Path) -> None:
++def main(config_path: Path, imu_calibrate: bool, imu_calibration_duration_s: float) -> None:
+     config = PayloadRuntimeConfiguration.from_file(config_path)
++    if imu_calibrate:
++        if not isinstance(config.imu, Bno085ImuConfiguration):
++            raise click.ClickException("--imu-calibrate requires imu.type='bno085' in the configuration")
++        calibrator = Bno085Sensor(config.imu)
++        result = asyncio.run(
++            ImuCalibrationService(calibrator).calibrate_and_save(duration_seconds=imu_calibration_duration_s)
++        )
++        logger.info(
++            "BNO085 calibration data saved after {:.1f}s; magnetometer accuracy={} (0=unreliable, 3=high)",
++            result.elapsed_seconds,
++            result.magnetometer_accuracy,
++        )
++        return
++
+     application = build_payload_application(config)
+     logger.info(
+         "Payload {} started; connecting to plane BLE peer {}",
+diff --git a/src/payload_manual_trilateration/application/runtime.py b/src/payload_manual_trilateration/application/runtime.py
+index bf2ae75a931761669f7091a59dfdfcc8aee5c326..cb7b26ab3f9cf73e2ee5c3a1935828ca77c2930c 100644
+--- a/src/payload_manual_trilateration/application/runtime.py
++++ b/src/payload_manual_trilateration/application/runtime.py
+@@ -10,6 +10,8 @@ from loguru import logger
+ 
+ from payload.application.omni_wheel_controller import OmniWheelController
+ from payload.domain.body_velocity import BodyVelocity
++from payload.domain.imu.measurements import ImuEvent
++from payload.domain.imu.sensor import ImuSensor
+ from payload.domain.positioning.distance_sensor import DistanceSensor
+ from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
+ from payload_manual_trilateration.domain.manual_control import ReferenceVelocity
+@@ -43,6 +45,8 @@ class PositioningRuntime(Protocol):
+ 
+     def process(self, event: DistanceEvent) -> Any: ...
+ 
++    def process_imu(self, event: ImuEvent) -> Any: ...
++
+     def latest_state(self) -> PayloadPlanarStateEstimate | None: ...
+ 
+ 
+@@ -56,12 +60,15 @@ class ManualControlRuntime:
+         distance_sensor: DistanceSensor,
+         limits: ManualControlLimits,
+         positioning_runtime: PositioningRuntime | None = None,
++        *,
++        imu_sensor: ImuSensor | None = None,
+     ) -> None:
+         self._peer = peer
+         self._wheel_controller = wheel_controller
+         self._distance_sensor = distance_sensor
+         self._limits = limits
+         self._positioning = positioning_runtime
++        self._imu_sensor = imu_sensor
+         self._armed = False
+         self._current_setpoint: BodyVelocity | None = None
+         self._session_id: str | None = None
+@@ -96,11 +103,19 @@ class ManualControlRuntime:
+                 await ranging_ready.wait()
+                 # events() has been advanced once and has installed its D3K
+                 # subscription before the firmware schedule is started.
++                imu_task = None
++                if self._imu_sensor is not None:
++                    await self._imu_sensor.start()
++                    imu_ready = asyncio.Event()
++                    imu_task = group.create_task(self._consume_imu_events(imu_ready), name="manual-control-imu")
++                    await imu_ready.wait()
+                 await self._distance_sensor.start_ranging()
+                 await stop_event.wait()
+                 commands.cancel()
+                 watchdog.cancel()
+                 ranging.cancel()
++                if imu_task is not None:
++                    imu_task.cancel()
+         finally:
+             self._armed = False
+             self._clear_watchdog()
+@@ -113,6 +128,11 @@ class ManualControlRuntime:
+                 await self._distance_sensor.stop_ranging()
+             except Exception:
+                 logger.exception("could not stop manual payload UWB ranging during shutdown")
++            if self._imu_sensor is not None:
++                try:
++                    await self._imu_sensor.stop()
++                except Exception:
++                    logger.exception("could not stop payload IMU during shutdown")
+ 
+     def _set_watchdog(self, deadline: float, reason: str) -> None:
+         self._watchdog_deadline = deadline
+@@ -332,6 +352,35 @@ class ManualControlRuntime:
+             velocity.yaw_rate_rad_s,
+         )
+ 
++    async def _consume_imu_events(self, ready: asyncio.Event) -> None:
++        if self._imu_sensor is None:
++            ready.set()
++            return
++        iterator = self._imu_sensor.events()
++        pending = asyncio.create_task(iterator.__anext__())
++        await asyncio.sleep(0)
++        ready.set()
++        try:
++            while True:
++                try:
++                    event = await pending
++                except StopAsyncIteration as exc:
++                    logger.error("[manual-imu] IMU event stream ended unexpectedly")
++                    raise RuntimeError("IMU event stream ended unexpectedly") from exc
++                if self._positioning is not None:
++                    snapshot = self._positioning.process_imu(event)
++                    # IMU reports update the local state at sensor rate. Do not
++                    # send every report over the D3K BLE control channel; UWB
++                    # events continue to publish the normal positioning packet.
++                    if snapshot.status != "tracking":
++                        logger.debug("[manual-imu] status={} event={}", snapshot.status, type(event).__name__)
++                pending = asyncio.create_task(iterator.__anext__())
++        finally:
++            if not pending.done():
++                pending.cancel()
++                await asyncio.gather(pending, return_exceptions=True)
++            await iterator.aclose()
++
+     async def _consume_distance_events(self, ready: asyncio.Event) -> None:
+         iterator = self._distance_sensor.events()
+         pending = asyncio.create_task(iterator.__anext__())
+diff --git a/src/payload_manual_trilateration/composition.py b/src/payload_manual_trilateration/composition.py
+index 188ea72e8c20c77ebe0b2aa6aa6095e4e995015d..d78da8ae313dd8758f91005811aaab8c937b67b3 100644
+--- a/src/payload_manual_trilateration/composition.py
++++ b/src/payload_manual_trilateration/composition.py
+@@ -9,10 +9,11 @@ from loguru import logger
+ 
+ from payload.application.omni_wheel_controller import OmniWheelController
+ from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
++from payload.infrastructure.imu.factory import create_imu_sensor
+ from payload.domain.wheel_actuator import WheelActuator, WheelActuatorCapabilities
+ from payload.infrastructure.d3kble import D3kbleDistanceSensor
+ from payload.infrastructure.wheel_actuators import create_wheel_actuator
+-from payload_manual_trilateration.application.positioning_runtime import RangeMotionPositioningRuntime
++from payload.application.positioning_runtime import RangeMotionPositioningRuntime
+ from payload_manual_trilateration.application.runtime import ManualControlLimits, ManualControlRuntime
+ from payload_manual_trilateration.infrastructure.configuration import ManualPayloadTrilaterationConfiguration
+ from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer import D3kbleManualControlPeer
+@@ -29,6 +30,7 @@ class ManualControlApplication:
+     distance_sensor: D3kbleDistanceSensor
+     wheel_controller: OmniWheelController
+     runtime: ManualControlRuntime
++    imu_sensor: Any | None = None
+     _closed: bool = field(default=False, init=False, repr=False)
+ 
+     async def run(self, stop_event: asyncio.Event) -> None:
+@@ -44,6 +46,11 @@ class ManualControlApplication:
+             await self.wheel_controller.close()
+         except Exception:
+             logger.exception("Could not close manual payload wheel actuators cleanly")
++        if self.imu_sensor is not None:
++            try:
++                await self.imu_sensor.stop()
++            except Exception:
++                logger.exception("Could not close manual payload IMU cleanly")
+ 
+         for close_resource in (
+             self.control_peer.close,
+@@ -106,6 +113,7 @@ def build_manual_control_application(
+     control_peer: D3kbleManualControlPeer | None = None
+     actuators: list[WheelActuator] = []
+     ble_start_attempted = False
++    imu_sensor = None
+ 
+     try:
+         node.start()
+@@ -161,12 +169,14 @@ def build_manual_control_application(
+             yaw_bias_bound_rad=config.state_estimation.bias_bounds.yaw_bias_bound_rad,
+         )
+ 
++        imu_sensor = create_imu_sensor(manual_config.imu) if manual_config.imu is not None else None
+         runtime = ManualControlRuntime(
+             control_peer,
+             wheel_controller,
+             distance_sensor,
+             limits or ManualControlLimits(),
+             positioning_runtime,
++            imu_sensor=imu_sensor,
+         )
+         return ManualControlApplication(
+             node,
+@@ -175,6 +185,7 @@ def build_manual_control_application(
+             distance_sensor,
+             wheel_controller,
+             runtime,
++            imu_sensor,
+         )
+     except BaseException:
+         if control_peer is not None:
+@@ -187,6 +198,11 @@ def build_manual_control_application(
+                 router.close()
+             except Exception:
+                 logger.exception("Could not close manual-control D3K router after startup failure")
++        if imu_sensor is not None:
++            try:
++                asyncio.run(imu_sensor.stop())
++            except Exception:
++                logger.exception("Could not close the IMU after composition failure")
+         if actuators:
+ 
+             async def close_actuators() -> None:
+diff --git a/src/payload_manual_trilateration/infrastructure/configuration.py b/src/payload_manual_trilateration/infrastructure/configuration.py
+index b90a10427890e171423864d16ec9a531110a3ef1..303c4fbca7e6bf289dc1823ed07cb7d7fd439f36 100644
+--- a/src/payload_manual_trilateration/infrastructure/configuration.py
++++ b/src/payload_manual_trilateration/infrastructure/configuration.py
+@@ -12,6 +12,7 @@ from payload.infrastructure.configuration import (
+     WheelConfiguration,
+     parse_payload_runtime_fields,
+ )
++from payload.infrastructure.imu.configuration import ImuConfiguration
+ from shared.contracts.geometry import Position
+ from shared.infrastructure.configuration import integer
+ 
+@@ -32,6 +33,7 @@ class ManualPayloadControlConfiguration(PayloadRuntimeConfigurationValidation):
+     uwb_retries: int | None = None
+     baudrate: int = 460800
+     ready_timeout_s: float = 10.0
++    imu: ImuConfiguration | None = None
+ 
+     @classmethod
+     def from_file(cls, path: str | Path) -> "ManualPayloadControlConfiguration":
+@@ -97,6 +99,10 @@ class RangeMotionEskfConfiguration:
+     angular_acceleration_noise_std_rad_s2: float
+     initial_yaw_rate_std_rad_s: float
+     minimum_translation_observability_chi2: float
++    imu_acceleration_noise_std_m_s2: float
++    imu_gyroscope_noise_std_rad_s: float
++    magnetometer_heading_noise_std_rad: float
++    magnetometer_norm_relative_tolerance: float
+ 
+     @classmethod
+     def from_mapping(cls, raw: Any) -> "RangeMotionEskfConfiguration":
+@@ -104,6 +110,9 @@ class RangeMotionEskfConfiguration:
+             raise ValueError("state_estimation.ekf must be an object")
+ 
+         motion = raw.get("motion", {})
++        imu = raw.get("imu", {})
++        if not isinstance(imu, dict):
++            raise ValueError("state_estimation.ekf.imu must be an object")
+         if not isinstance(motion, dict):
+             raise ValueError("state_estimation.ekf.motion must be an object")
+ 
+@@ -143,6 +152,18 @@ class RangeMotionEskfConfiguration:
+                 section="state_estimation.ekf.motion",
+                 default=11.83,
+             ),
++            imu_acceleration_noise_std_m_s2=_positive_float(
++                imu, "acceleration_noise_std_m_s2", section="state_estimation.ekf.imu", default=0.25
++            ),
++            imu_gyroscope_noise_std_rad_s=_positive_float(
++                imu, "gyroscope_noise_std_rad_s", section="state_estimation.ekf.imu", default=0.03
++            ),
++            magnetometer_heading_noise_std_rad=_positive_float(
++                imu, "magnetometer_heading_noise_std_rad", section="state_estimation.ekf.imu", default=0.2
++            ),
++            magnetometer_norm_relative_tolerance=_positive_float(
++                imu, "magnetometer_norm_relative_tolerance", section="state_estimation.ekf.imu", default=0.35
++            ),
+         )
+ 
+     def filter_kwargs(self) -> dict[str, float | int]:
+@@ -159,6 +180,10 @@ class RangeMotionEskfConfiguration:
+             "angular_acceleration_noise_std_rad_s2": self.angular_acceleration_noise_std_rad_s2,
+             "initial_yaw_rate_std_rad_s": self.initial_yaw_rate_std_rad_s,
+             "minimum_translation_observability_chi2": self.minimum_translation_observability_chi2,
++            "imu_acceleration_noise_std_m_s2": self.imu_acceleration_noise_std_m_s2,
++            "imu_gyroscope_noise_std_rad_s": self.imu_gyroscope_noise_std_rad_s,
++            "magnetometer_heading_noise_std_rad": self.magnetometer_heading_noise_std_rad,
++            "magnetometer_norm_relative_tolerance": self.magnetometer_norm_relative_tolerance,
+         }
+ 
+ 
+diff --git a/tests/payload/domain/test_imu_measurements.py b/tests/payload/domain/test_imu_measurements.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a2768b42d60866a67f8d07d6ab8ae3649f77af5
+--- /dev/null
++++ b/tests/payload/domain/test_imu_measurements.py
+@@ -0,0 +1,33 @@
++import pytest
++
++from payload.domain.imu.measurements import (
++    AccelerometerSample,
++    GyroscopeSample,
++    MagnetometerSample,
++)
++
++
++@pytest.mark.parametrize(
++    "sample",
++    [
++        lambda: AccelerometerSample(1, 1, (0.0, 0.0, 9.81)),
++        lambda: GyroscopeSample(1, 1, (0.0, 0.0, 0.0)),
++        lambda: MagnetometerSample(1, 1, (20.0, 0.0, 40.0)),
++    ],
++)
++def test_imu_measurements_accept_finite_three_axis_vectors(sample):
++    assert sample() is not None
++
++
++@pytest.mark.parametrize(
++    "factory",
++    [
++        lambda: AccelerometerSample(-1, 1, (0.0, 0.0, 9.81)),
++        lambda: GyroscopeSample(1, -1, (0.0, 0.0, 0.0)),
++        lambda: MagnetometerSample(1, 1, (0.0, float("nan"), 0.0)),
++        lambda: AccelerometerSample(1, 1, (0.0, 9.81)),
++    ],
++)
++def test_imu_measurements_reject_invalid_timestamps_sequences_and_vectors(factory):
++    with pytest.raises(ValueError):
++        factory()
+diff --git a/tests/payload/domain/test_range_motion_eskf.py b/tests/payload/domain/test_range_motion_eskf.py
+index b40092c1565e6093f393d04dcc089a4332f339af..6d57b84240d8607bfda46651c2e715ced145ecd8 100644
+--- a/tests/payload/domain/test_range_motion_eskf.py
++++ b/tests/payload/domain/test_range_motion_eskf.py
+@@ -464,3 +464,116 @@ def test_translation_heading_covariance_covers_noisy_async_range_trials():
+     assert sum(two_sigma_coverage) / len(two_sigma_coverage) >= 0.9
+     assert float(np.median(initialization_times)) <= 2.5
+     assert float(np.median(absolute_errors)) < 0.3
++
++
++def _make_host_timestamped_tracking_estimator():
++    import time
++
++    base_ns = time.monotonic_ns()
++    estimator = RangeMotionErrorStateKalmanFilter(
++        ANCHORS,
++        tag_height_m=TAG_HEIGHT_M,
++        range_std_m=0.02,
++        acceleration_noise_std_m_s2=0.1,
++        body_velocity_model_std_m_s=0.1,
++        payload_to_tag_offset_xy_m=(0.012, -0.006),
++    )
++    command = BodyVelocity(0.1, 0.0, 0.0)
++    estimator.set_body_velocity(command)
++    true_yaw = 0.6
++    x = y = 0.0
++
++    for sequence, (anchor_id, anchor) in enumerate(ANCHORS.items(), start=1):
++        estimator.update(
++            DistanceSample(
++                anchor_id,
++                _range(Position(x, y, TAG_HEIGHT_M), anchor),
++                sequence,
++                received_at_monotonic_ns=base_ns,
++            )
++        )
++
++    for index in range(1, 41):
++        x += command.vx_m_s * math.cos(true_yaw) * 0.1
++        y += command.vx_m_s * math.sin(true_yaw) * 0.1
++        anchor_id = tuple(ANCHORS)[(index - 1) % len(ANCHORS)]
++        estimator.update(
++            DistanceSample(
++                anchor_id,
++                _range(Position(x, y, TAG_HEIGHT_M), ANCHORS[anchor_id]),
++                index + 3,
++                received_at_monotonic_ns=base_ns + index * 100_000_000,
++            )
++        )
++
++    assert estimator.yaw_initialized
++    return estimator, base_ns + 4_000_000_000
++
++
++def test_imu_acceleration_propagates_planar_velocity_between_ranges():
++    from payload.domain.imu.measurements import AccelerometerSample
++
++    estimator, base_ns = _make_host_timestamped_tracking_estimator()
++    state_before = estimator.state_vector
++    assert state_before is not None
++
++    estimator.update_imu(AccelerometerSample(base_ns + 10_000_000, 1, (1.0, 0.0, 9.81)))
++    result = estimator.update_imu(AccelerometerSample(base_ns + 110_000_000, 2, (1.0, 0.0, 9.81)))
++
++    state_after = estimator.state_vector
++    assert result is not None
++    assert state_after is not None
++    assert math.hypot(state_after[2] - state_before[2], state_after[3] - state_before[3]) > 0.05
++    assert result.position.x != pytest.approx(state_before[0])
++
++
++def test_imu_gyroscope_propagates_yaw_between_measurements():
++    from payload.domain.imu.measurements import GyroscopeSample
++
++    estimator, base_ns = _make_host_timestamped_tracking_estimator()
++    yaw_before = estimator.state_vector[4]
++
++    estimator.update_imu(GyroscopeSample(base_ns + 10_000_000, 1, (0.0, 0.0, 0.8)))
++    estimator.update_imu(GyroscopeSample(base_ns + 110_000_000, 2, (0.0, 0.0, 0.8)))
++
++    yaw_after = estimator.state_vector[4]
++    assert abs((yaw_after - yaw_before + math.pi) % (2.0 * math.pi) - math.pi) > 0.02
++
++
++def test_magnetometer_corrects_heading_only_after_translation_alignment():
++    from payload.domain.imu.measurements import MagnetometerSample
++
++    estimator, base_ns = _make_host_timestamped_tracking_estimator()
++    yaw_before = estimator.state_vector[4]
++
++    # The first magnetic observation establishes its arbitrary magnetic-frame
++    # offset against the UWB/translation-derived yaw.
++    estimator.update_imu(MagnetometerSample(base_ns + 10_000_000, 1, (45.0, 0.0, 20.0)))
++    # A subsequent 0.4-rad heading observation should pull the estimate toward
++    # the new field direction while retaining the calibrated field magnitude.
++    angle = 0.4
++    estimator.update_imu(
++        MagnetometerSample(
++            base_ns + 20_000_000,
++            2,
++            (45.0 * math.cos(angle), -45.0 * math.sin(angle), 20.0),
++        )
++    )
++
++    yaw_after = estimator.state_vector[4]
++    delta = (yaw_after - yaw_before + math.pi) % (2.0 * math.pi) - math.pi
++    assert delta > 0.0
++    assert estimator.rejected_magnetic_measurements == 0
++
++
++def test_magnetometer_rejects_measurements_with_large_field_magnitude_change():
++    from payload.domain.imu.measurements import MagnetometerSample
++
++    estimator, base_ns = _make_host_timestamped_tracking_estimator()
++    estimator.update_imu(MagnetometerSample(base_ns + 10_000_000, 1, (45.0, 0.0, 20.0)))
++    previous = estimator.latest_estimate
++
++    result = estimator.update_imu(MagnetometerSample(base_ns + 20_000_000, 2, (90.0, 0.0, 40.0)))
++
++    assert result is previous
++    assert estimator.rejected_magnetic_measurements == 1
+diff --git a/tests/payload/infrastructure/d3kble/test_distance_sensor.py b/tests/payload/infrastructure/d3kble/test_distance_sensor.py
+index 9f644d9fd5f5ade53ccd14b29a9a9103421d54aa..03f6ba129446d04613f4b1601a34c69852c95a4b 100644
+--- a/tests/payload/infrastructure/d3kble/test_distance_sensor.py
++++ b/tests/payload/infrastructure/d3kble/test_distance_sensor.py
+@@ -16,8 +16,18 @@ def test_distance_sensor_bridges_valid_measurements_and_range_failures() -> None
+         subscription = node.uwb.measurements.subscriptions[0]
+         subscription.publish(fake_measurement())
+         sample = await asyncio.wait_for(first, timeout=1)
++        assert sample is not None
++        assert sample.received_at_monotonic_ns is not None
+         assert sample == DistanceSample(
+-            "anchor-a", 1.25, 7, device_monotonic_us=1234, epoch_us=0, received_at=12.5, status=0, quality_flags=0
++            "anchor-a",
++            1.25,
++            7,
++            device_monotonic_us=1234,
++            epoch_us=0,
++            received_at=12.5,
++            received_at_monotonic_ns=sample.received_at_monotonic_ns,
++            status=0,
++            quality_flags=0,
+         )
+ 
+         second = asyncio.create_task(anext(events))
+diff --git a/tests/payload/infrastructure/test_bno085_sensor.py b/tests/payload/infrastructure/test_bno085_sensor.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..90c692355a2f7336284286d50e5ab790e6de0537
+--- /dev/null
++++ b/tests/payload/infrastructure/test_bno085_sensor.py
+@@ -0,0 +1,137 @@
++from __future__ import annotations
++
++import asyncio
++import sys
++from types import ModuleType
++
++from payload.infrastructure.imu.bno085_sensor import Bno085Sensor
++from payload.infrastructure.imu.configuration import Bno085ImuConfiguration, ImuReportRates
++
++
++class _FakeBus:
++    def __init__(self, *args, **kwargs):
++        self.args = args
++        self.kwargs = kwargs
++        self.deinitialized = False
++
++    def deinit(self):
++        self.deinitialized = True
++
++
++class _FakeDevice:
++    def __init__(self, bus, address):
++        self.bus = bus
++        self.address = address
++        self.features = []
++        self.calibration_started = False
++        self.calibration_saved = False
++
++    def enable_feature(self, feature, interval):
++        self.features.append((feature, interval))
++
++    def begin_calibration(self):
++        self.calibration_started = True
++
++    @property
++    def acceleration(self):
++        return (0.0, 0.0, 9.81)
++
++    @property
++    def gyro(self):
++        return (0.0, 0.0, 0.0)
++
++    @property
++    def magnetic(self):
++        return (20.0, 0.0, 40.0)
++
++    @property
++    def calibration_status(self):
++        return 3
++
++    def save_calibration_data(self):
++        self.calibration_saved = True
++
++
++def test_bno085_adapter_uses_i2c_and_only_the_three_individual_sensor_reports(monkeypatch):
++    board = ModuleType("board")
++    board.SCL = object()
++    board.SDA = object()
++    busio = ModuleType("busio")
++    buses = []
++
++    def make_i2c(*args, **kwargs):
++        bus = _FakeBus(*args, **kwargs)
++        buses.append(bus)
++        return bus
++
++    busio.I2C = make_i2c
++    bno08x = ModuleType("adafruit_bno08x")
++    bno08x.BNO_REPORT_ACCELEROMETER = 1
++    bno08x.BNO_REPORT_GYROSCOPE = 2
++    bno08x.BNO_REPORT_MAGNETOMETER = 3
++    i2c_module = ModuleType("adafruit_bno08x.i2c")
++    devices = []
++
++    def make_device(bus, address):
++        device = _FakeDevice(bus, address)
++        devices.append(device)
++        return device
++
++    i2c_module.BNO08X_I2C = make_device
++    monkeypatch.setitem(sys.modules, "board", board)
++    monkeypatch.setitem(sys.modules, "busio", busio)
++    monkeypatch.setitem(sys.modules, "adafruit_bno08x", bno08x)
++    monkeypatch.setitem(sys.modules, "adafruit_bno08x.i2c", i2c_module)
++
++    sensor = Bno085Sensor(
++        Bno085ImuConfiguration(
++            "bno085",
++            address=0x4B,
++            i2c_frequency_hz=400_000,
++            reports=ImuReportRates(100, 100, 50),
++        )
++    )
++    bus, device = sensor._create_device()
++
++    assert bus.kwargs == {"frequency": 400_000}
++    assert device.address == 0x4B
++    assert device.features == [(1, 10_000), (2, 10_000), (3, 20_000)]
++    assert len(devices) == 1
++    bus.deinit()
++    assert buses[0].deinitialized
++
++
++def test_bno085_calibration_uses_documented_begin_and_save_calls(monkeypatch):
++    sensor = Bno085Sensor(Bno085ImuConfiguration("bno085"))
++    bus = _FakeBus()
++    device = _FakeDevice(bus, 0x4A)
++    monkeypatch.setattr(sensor, "_create_device", lambda: (bus, device))
++
++    result = asyncio.run(sensor.calibrate_and_save(0.01))
++
++    assert device.calibration_started
++    assert device.calibration_saved
++    assert result.calibration_data_saved
++    assert result.magnetometer_accuracy == 3
++    assert bus.deinitialized
++
++
++def test_bno085_adapter_treats_first_missing_report_as_sensor_warmup():
++    class Device:
++        @property
++        def acceleration(self):
++            raise RuntimeError("No accel report found, is it enabled?")
++
++    assert Bno085Sensor._read_latest(Device(), "acceleration") is None
++
++
++def test_bno085_adapter_does_not_hide_other_driver_errors():
++    class Device:
++        @property
++        def acceleration(self):
++            raise RuntimeError("I2C transaction failed")
++
++    import pytest
++
++    with pytest.raises(RuntimeError, match="I2C transaction failed"):
++        Bno085Sensor._read_latest(Device(), "acceleration")
+diff --git a/tests/payload/infrastructure/test_gazebo_imu_sensor.py b/tests/payload/infrastructure/test_gazebo_imu_sensor.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e65531dec9c0b8e0cbdc0ad67d07b92367809705
+--- /dev/null
++++ b/tests/payload/infrastructure/test_gazebo_imu_sensor.py
+@@ -0,0 +1,42 @@
++from types import SimpleNamespace
++
++from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, MagnetometerSample
++from payload.infrastructure.imu.configuration import GazeboImuConfiguration, ImuReportRates
++from payload.infrastructure.imu.gazebo_sensor import GazeboImuSensor
++
++
++def _message_vector(x: float, y: float, z: float) -> SimpleNamespace:
++    return SimpleNamespace(x=x, y=y, z=z)
++
++
++def test_gazebo_imu_adapter_uses_acceleration_and_gyro_but_not_orientation():
++    sensor = GazeboImuSensor(GazeboImuConfiguration("gazebo", "/imu", "/mag", ImuReportRates()))
++    received = []
++    sensor._offer_from_thread = received.append
++    message = SimpleNamespace(
++        linear_acceleration=_message_vector(1.0, 2.0, 9.81),
++        angular_velocity=_message_vector(0.1, 0.2, 0.3),
++        orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
++    )
++
++    sensor._handle_imu_message(message)
++
++    assert len(received) == 2
++    assert isinstance(received[0], AccelerometerSample)
++    assert isinstance(received[1], GyroscopeSample)
++    assert received[0].acceleration_m_s2 == (1.0, 2.0, 9.81)
++    assert received[1].angular_velocity_rad_s == (0.1, 0.2, 0.3)
++    assert received[0].timestamp_monotonic_ns == received[1].timestamp_monotonic_ns
++
++
++def test_gazebo_magnetometer_adapter_converts_tesla_to_microtesla():
++    sensor = GazeboImuSensor(GazeboImuConfiguration("gazebo", "/imu", "/mag", ImuReportRates()))
++    received = []
++    sensor._offer_from_thread = received.append
++    message = SimpleNamespace(magnetic_field=_message_vector(45e-6, -12e-6, 20e-6))
++
++    sensor._handle_magnetic_message(message)
++
++    assert len(received) == 1
++    assert isinstance(received[0], MagnetometerSample)
++    assert received[0].magnetic_field_uT == (45.0, -12.0, 20.0)
+diff --git a/tests/payload/infrastructure/test_imu_configuration.py b/tests/payload/infrastructure/test_imu_configuration.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..53df5f3c53ee63fbbf664530953c35542121c116
+--- /dev/null
++++ b/tests/payload/infrastructure/test_imu_configuration.py
+@@ -0,0 +1,59 @@
++import pytest
++
++from payload.infrastructure.imu.configuration import (
++    Bno085ImuConfiguration,
++    GazeboImuConfiguration,
++    parse_imu_configuration,
++)
++
++
++def test_parse_gazebo_imu_configuration_without_redundant_frame_id():
++    config = parse_imu_configuration(
++        {
++            "type": "gazebo",
++            "topics": {"inertial": "/payload/imu", "magnetic_field": "/payload/magnetic_field"},
++            "reports_hz": {"accelerometer": 100, "gyroscope": 100, "magnetometer": 50},
++        }
++    )
++
++    assert isinstance(config, GazeboImuConfiguration)
++    assert config.inertial_topic == "/payload/imu"
++    assert config.magnetic_field_topic == "/payload/magnetic_field"
++    assert config.reports.accelerometer_hz == 100
++    assert config.reports.gyroscope_hz == 100
++    assert config.reports.magnetometer_hz == 50
++
++
++def test_parse_bno085_i2c_configuration_without_interrupt_gpio():
++    config = parse_imu_configuration(
++        {"type": "bno085", "i2c": {"address": "0x4B", "frequency_hz": 400_000}}
++    )
++
++    assert isinstance(config, Bno085ImuConfiguration)
++    assert config.address == 0x4B
++    assert config.i2c_frequency_hz == 400_000
++
++
++def test_imu_configuration_rejects_frame_id_and_interrupt_gpio_as_unsupported():
++    with pytest.raises(ValueError, match="unsupported field"):
++        parse_imu_configuration(
++            {
++                "type": "bno085",
++                "frame_id": "payload_imu",
++                "interrupt_gpio_bcm": 4,
++            }
++        )
++
++
++@pytest.mark.parametrize(
++    "document",
++    [
++        {"type": "unsupported"},
++        {"type": "gazebo", "topics": {"inertial": "/imu"}},
++        {"type": "bno085", "i2c": {"address": "0x40"}},
++        {"type": "bno085", "reports_hz": {"gyroscope": 0}},
++    ],
++)
++def test_imu_configuration_rejects_invalid_providers_topics_addresses_and_rates(document):
++    with pytest.raises(ValueError):
++        parse_imu_configuration(document)
+diff --git a/tests/payload_manual_trilateration/application/test_positioning_runtime.py b/tests/payload_manual_trilateration/application/test_positioning_runtime.py
+index eb430b54c47d938f15afa420e1dbadd2de9168bc..51ae978a5e2f832ff69d5734e05f40b21f5a8d2a 100644
+--- a/tests/payload_manual_trilateration/application/test_positioning_runtime.py
++++ b/tests/payload_manual_trilateration/application/test_positioning_runtime.py
+@@ -8,7 +8,7 @@ import pytest
+ from payload.domain.body_velocity import BodyVelocity
+ from payload.domain.positioning.events import DistanceSample
+ from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
+-from payload_manual_trilateration.application.positioning_runtime import RangeMotionPositioningRuntime
++from payload.application.positioning_runtime import RangeMotionPositioningRuntime
+ from shared.contracts.geometry import Position
+ 
+ ANCHORS = {
+diff --git a/tests/payload_manual_trilateration/test_configuration.py b/tests/payload_manual_trilateration/test_configuration.py
+index fb88415c82dc656271907e619f982b02bf872cef..096f6f610b4ad7fcde014431c04485d9243b2efb 100644
+--- a/tests/payload_manual_trilateration/test_configuration.py
++++ b/tests/payload_manual_trilateration/test_configuration.py
+@@ -62,6 +62,7 @@ def test_configuration_groups_state_estimation_concerns():
+         "max_initialization_residual_m",
+         "outlier_gate_sigma",
+         "motion",
++        "imu",
+     }
+     assert set(document["state_estimation"]["ekf"]["motion"]) == {
+         "body_velocity_model_std_m_s",
+@@ -69,6 +70,12 @@ def test_configuration_groups_state_estimation_concerns():
+         "initial_yaw_rate_std_rad_s",
+         "minimum_translation_observability_chi2",
+     }
++    assert set(document["state_estimation"]["ekf"]["imu"]) == {
++        "acceleration_noise_std_m_s2",
++        "gyroscope_noise_std_rad_s",
++        "magnetometer_heading_noise_std_rad",
++        "magnetometer_norm_relative_tolerance",
++    }
+     assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
+     assert config.state_estimation.ekf.range_std_m == pytest.approx(0.03)
+     assert config.state_estimation.ekf.acceleration_noise_std_m_s2 == pytest.approx(0.1)
+@@ -81,6 +88,10 @@ def test_configuration_groups_state_estimation_concerns():
+     assert config.state_estimation.ekf.angular_acceleration_noise_std_rad_s2 == pytest.approx(0.7)
+     assert config.state_estimation.ekf.initial_yaw_rate_std_rad_s == pytest.approx(0.5)
+     assert config.state_estimation.ekf.minimum_translation_observability_chi2 == pytest.approx(11.83)
++    assert config.state_estimation.ekf.imu_acceleration_noise_std_m_s2 == pytest.approx(0.25)
++    assert config.state_estimation.ekf.imu_gyroscope_noise_std_rad_s == pytest.approx(0.03)
++    assert config.state_estimation.ekf.magnetometer_heading_noise_std_rad == pytest.approx(0.2)
++    assert config.state_estimation.ekf.magnetometer_norm_relative_tolerance == pytest.approx(0.35)
+ 
+ 
+ def test_configuration_reports_invalid_ekf_values_with_full_section_path(tmp_path):
+@@ -208,6 +219,12 @@ def test_state_estimation_groups_geometry_filter_and_bias_bounds():
+     assert "geometry" not in document
+     assert "ekf" not in document
+     assert "state_estimate_bias_bounds" not in document
++    assert set(document["state_estimation"]["ekf"]["imu"]) == {
++        "acceleration_noise_std_m_s2",
++        "gyroscope_noise_std_rad_s",
++        "magnetometer_heading_noise_std_rad",
++        "magnetometer_norm_relative_tolerance",
++    }
+     assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
+     assert config.state_estimation.bias_bounds.position_bias_bound_m == pytest.approx((0.02, 0.02))
+     # Until a systematic yaw-bias bound is characterized, use the full wrapped-angle bound.

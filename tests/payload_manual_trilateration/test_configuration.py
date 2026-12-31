@@ -62,12 +62,19 @@ def test_configuration_groups_state_estimation_concerns():
         "max_initialization_residual_m",
         "outlier_gate_sigma",
         "motion",
+        "imu",
     }
     assert set(document["state_estimation"]["ekf"]["motion"]) == {
         "body_velocity_model_std_m_s",
         "angular_acceleration_noise_std_rad_s2",
         "initial_yaw_rate_std_rad_s",
         "minimum_translation_observability_chi2",
+    }
+    assert set(document["state_estimation"]["ekf"]["imu"]) == {
+        "acceleration_noise_std_m_s2",
+        "gyroscope_noise_std_rad_s",
+        "magnetometer_heading_noise_std_rad",
+        "magnetometer_norm_relative_tolerance",
     }
     assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
     assert config.state_estimation.ekf.range_std_m == pytest.approx(0.03)
@@ -81,6 +88,10 @@ def test_configuration_groups_state_estimation_concerns():
     assert config.state_estimation.ekf.angular_acceleration_noise_std_rad_s2 == pytest.approx(0.7)
     assert config.state_estimation.ekf.initial_yaw_rate_std_rad_s == pytest.approx(0.5)
     assert config.state_estimation.ekf.minimum_translation_observability_chi2 == pytest.approx(11.83)
+    assert config.state_estimation.ekf.imu_acceleration_noise_std_m_s2 == pytest.approx(0.25)
+    assert config.state_estimation.ekf.imu_gyroscope_noise_std_rad_s == pytest.approx(0.03)
+    assert config.state_estimation.ekf.magnetometer_heading_noise_std_rad == pytest.approx(0.2)
+    assert config.state_estimation.ekf.magnetometer_norm_relative_tolerance == pytest.approx(0.35)
 
 
 def test_configuration_reports_invalid_ekf_values_with_full_section_path(tmp_path):
@@ -208,6 +219,12 @@ def test_state_estimation_groups_geometry_filter_and_bias_bounds():
     assert "geometry" not in document
     assert "ekf" not in document
     assert "state_estimate_bias_bounds" not in document
+    assert set(document["state_estimation"]["ekf"]["imu"]) == {
+        "acceleration_noise_std_m_s2",
+        "gyroscope_noise_std_rad_s",
+        "magnetometer_heading_noise_std_rad",
+        "magnetometer_norm_relative_tolerance",
+    }
     assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
     assert config.state_estimation.bias_bounds.position_bias_bound_m == pytest.approx((0.02, 0.02))
     # Until a systematic yaw-bias bound is characterized, use the full wrapped-angle bound.
