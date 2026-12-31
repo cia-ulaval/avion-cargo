@@ -170,7 +170,6 @@ class PathFollower:
         if self._plan.ends_on_contact and now_s - self._started_s > self._config.entry_budget_s:
             return self._fail("entry_budget_exceeded", "The entry did not end in time.")
         elapsed_s = 0.0 if self._last_time_s is None else max(now_s - self._last_time_s, 0.0)
-        step_s = min(elapsed_s, _MAX_STEP_S)  # what a usable position forgives of the hold counter
         self._last_time_s = now_s
         if elapsed_s > self._config.fix_timeout_s:
             # Nothing was seen for longer than a position stays fresh: the arrival must be held again from now.
@@ -188,7 +187,7 @@ class PathFollower:
             return self._hold(elapsed_s, "uncertain_position")
         if self._outside_the_zone(fix, projection.progress_m):
             return self._fail("outside_safe_zone", "The payload is outside the safe zone.")
-        return self._follow(now_s, yaw_rad, fix, projection, lateral_reach_m, step_s, limits)
+        return self._follow(now_s, yaw_rad, fix, projection, lateral_reach_m, elapsed_s, limits)
 
     def _limits_at(self, progress_m: float) -> _Limits:
         hard_m = self._plan.cross_track_limit_at(progress_m, self._config.hard_cross_track_m)
@@ -222,17 +221,20 @@ class PathFollower:
         allowed_m = self._plan.outside_tolerance_m + self._config.sigma_factor * fix.uncertainty.worst_std()
         return not (on_return_leg and clearance_m >= -allowed_m)
 
-    def _kept_inside(self, command: Vec2, fix: PositionFix) -> Vec2:
+    def _kept_inside(self, command: Vec2, fix: PositionFix, now_s: float) -> Vec2:
         """Remove the part of the command that points towards an edge that the position error could reach."""
         if self._zone is None:
             return command
         period_s = self._config.control_period_s
+        # A delayed or repeated fix still describes the chassis at its timestamp. Reserve
+        # the distance that earlier commands could have spent since then, in any direction.
+        travel_m = self._plan.cruise_speed_m_s * max(0.0, now_s - fix.timestamp_s)
         for _ in range(2):
             for half_plane in self._zone.half_planes:
                 reach_m = fix.uncertainty.reach_along(half_plane.normal, self._config.sigma_factor)
                 outward = command.dot(half_plane.normal)
                 # The command lasts until the next position, so the edge must still be out of reach after it.
-                if outward > 0.0 and half_plane.clearance_m(fix.position) - outward * period_s < reach_m:
+                if outward > 0.0 and half_plane.clearance_m(fix.position) - outward * period_s < reach_m + travel_m:
                     command = command - half_plane.normal * outward
         return command
 
@@ -255,13 +257,12 @@ class PathFollower:
         fix: PositionFix,
         projection: Projection,
         lateral_reach_m: float,
-        step_s: float,
+        elapsed_s: float,
         limits: _Limits,
     ) -> MotionDecision:
         config, plan = self._config, self._plan
         cross_track_m, tangent = projection.cross_track_m, projection.tangent
         self._progress_m = max(self._progress_m, projection.progress_m)
-        self._held_s = max(0.0, self._held_s - config.hold_decay * step_s)
 
         if abs(cross_track_m) >= limits.hard_m:
             return self._fail("off_path", "The payload is too far from its path.")
@@ -290,8 +291,16 @@ class PathFollower:
         command = tangent * along_track + tangent.left_normal() * (-config.position_gain_per_s * cross_track_m)
         if command.norm() > speed:
             command = command.normalized() * speed
-        command = self._kept_inside(command, fix)
-        return self._decision(MotionMode.CLOSED_LOOP, command, yaw_rad, cross_track_m)
+        safe_command = self._kept_inside(command, fix, now_s)
+        # Clipping the whole forward component can leave a tiny lateral correction.
+        # Neither that nor a zero command can take us to a target beyond the margin.
+        if safe_command != command and (
+            plan.ends_on_contact or fix.position.distance_to(end) > plan.arrival_tolerance_m
+        ):
+            if safe_command.norm() < 1e-9 or (along_track != 0.0 and along_track * safe_command.dot(tangent) <= 0.0):
+                return self._hold(elapsed_s, "zone_blocked")
+        self._held_s = max(0.0, self._held_s - config.hold_decay * min(elapsed_s, _MAX_STEP_S))
+        return self._decision(MotionMode.CLOSED_LOOP, safe_command, yaw_rad, cross_track_m)
 
     def _arrival(self, now_s: float, fix: PositionFix) -> MotionDecision | None:
         """
@@ -352,6 +361,8 @@ class PathFollower:
         self._arrival_since_s = None
         self._held_s += step_s
         if self._held_s >= self._config.hold_timeout_s:
+            if reason == "zone_blocked":
+                return self._fail(reason, "Not enough clearance to make progress within the safe zone.")
             return self._fail("position_lost", "No usable position for too long.")
         return self._stopped(MotionMode.HOLDING, None, hold_reason=reason)
 
