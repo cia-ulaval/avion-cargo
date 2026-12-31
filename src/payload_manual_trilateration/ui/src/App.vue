@@ -14,6 +14,7 @@ type Status = {
   controller_device_id: number | null;
   peer_connected: boolean;
   last_error: string | null;
+  imu_calibration_pending: boolean;
 };
 
 // Manual-control commands are physical velocities (m/s), not normalized joystick values.
@@ -24,7 +25,7 @@ const ports = ref<Port[]>([]);
 const selectedPort = ref('/tmp/manual-controller-node');
 const payloadPeerId = ref('18');
 const baudRate = ref('460800');
-const status = ref<Status>({ connected: false, armed: false, armed_confirmed: false, session_active: false, pending_action: null, payload_peer_id: 18, controller_device_id: null, peer_connected: false, last_error: null });
+const status = ref<Status>({ connected: false, armed: false, armed_confirmed: false, session_active: false, pending_action: null, payload_peer_id: 18, controller_device_id: null, peer_connected: false, last_error: null, imu_calibration_pending: false });
 const busy = ref(false);
 const error = ref('');
 const pressed = ref(new Set<string>());
@@ -35,6 +36,7 @@ let unlistenStatus: UnlistenFn | undefined;
 let unlistenPosition: UnlistenFn | undefined;
 let unlistenPositionStatus: UnlistenFn | undefined;
 let unlistenPositionFrame: UnlistenFn | undefined;
+let unlistenImuCalibration: UnlistenFn | undefined;
 let lastPositionReceivedAt = 0;
 let lastPositionSequence: number | null = null;
 let lastPositionDeviceUs: number | null = null;
@@ -87,6 +89,42 @@ type PositionTelemetry = {
   quality?: string;
   controller_received_unix_ms?: number;
 };
+type ImuCalibrationState = 'queued' | 'accepted' | 'running' | 'completed' | 'failed' | 'rejected';
+type ImuCalibrationTelemetry = {
+  protocol?: 'payload-imu-calibration';
+  version?: number;
+  type?: 'status';
+  request_id?: string;
+  state: ImuCalibrationState;
+  message?: string;
+  result?: {
+    elapsed_seconds?: number;
+    magnetometer_accuracy?: number | null;
+    calibration_data_saved?: boolean;
+  };
+};
+const imuCalibrationStatus = ref<ImuCalibrationTelemetry | null>(null);
+const imuCalibrationCommandBusy = ref(false);
+const imuCalibrationPending = computed(() =>
+  status.value.imu_calibration_pending || imuCalibrationCommandBusy.value ||
+  imuCalibrationStatus.value?.state === 'queued' ||
+  imuCalibrationStatus.value?.state === 'accepted' ||
+  imuCalibrationStatus.value?.state === 'running'
+);
+const imuCalibrationCanRequest = computed(() =>
+  status.value.connected && status.value.peer_connected && status.value.armed_confirmed &&
+  !status.value.armed && !status.value.pending_action && !status.value.imu_calibration_pending &&
+  !imuCalibrationCommandBusy.value
+);
+const imuCalibrationStateLabel = computed(() => {
+  const state = imuCalibrationStatus.value?.state;
+  if (!state) return 'No calibration requested this session';
+  const labels: Record<ImuCalibrationState, string> = {
+    queued: 'Sending request', accepted: 'Request accepted', running: 'Calibration running',
+    completed: 'Calibration completed', failed: 'Calibration failed', rejected: 'Request rejected',
+  };
+  return labels[state];
+});
 const positioning = ref<PositionTelemetry | null>(null);
 const positioningAvailability = ref<PositioningStatusTelemetry | null>(null);
 const positioningFrame = ref<PositionFrameTelemetry | null>(null);
@@ -328,6 +366,38 @@ async function disconnect() {
   } catch (e) { error.value = String(e); }
   finally { busy.value = false; }
 }
+async function requestImuCalibration() {
+  if (!imuCalibrationCanRequest.value) return;
+  const confirmed = window.confirm(
+    'Before requesting calibration, place the payload on the ground and ensure it is stationary. The payload must be disarmed and its wheel outputs stopped. Continue?'
+  );
+  if (!confirmed) return;
+
+  imuCalibrationCommandBusy.value = true;
+  error.value = '';
+  imuCalibrationStatus.value = {
+    state: 'queued',
+    message: 'Sending an IMU calibration request over the D3K BLE connection.',
+  };
+  try {
+    const requestId = await invoke<string>('request_imu_calibration', { operatorConfirmedStationary: true });
+    const latest = imuCalibrationStatus.value;
+    if (!latest?.request_id || latest.request_id === requestId) {
+      imuCalibrationStatus.value = {
+        ...latest,
+        state: latest?.state ?? 'queued',
+        request_id: requestId,
+        message: latest?.message ?? 'Request queued; waiting for the payload to accept it.',
+      };
+    }
+  } catch (e) {
+    imuCalibrationStatus.value = { state: 'failed', message: String(e) };
+    error.value = String(e);
+    await refreshStatus();
+  } finally {
+    imuCalibrationCommandBusy.value = false;
+  }
+}
 function velocity() {
   const keys = pressed.value;
   let vx = (keys.has('w') ? 1 : 0) - (keys.has('s') ? 1 : 0);
@@ -382,6 +452,20 @@ onMounted(async () => {
   await refreshPorts();
   status.value = await invoke<Status>('get_status');
   unlistenStatus = await listen<Status>('controller-status', event => { status.value = event.payload; });
+  unlistenImuCalibration = await listen<ImuCalibrationTelemetry>('payload-imu-calibration-status', event => {
+    const incoming = event.payload;
+    const activeRequestId = imuCalibrationStatus.value?.request_id;
+    if (activeRequestId && incoming.request_id && activeRequestId !== incoming.request_id) return;
+    // The request/response acknowledgement and the asynchronous running event
+    // can cross in transit. Never regress a later state to an earlier one.
+    const order: Record<ImuCalibrationState, number> = {
+      queued: 0, accepted: 1, running: 2, completed: 3, failed: 3, rejected: 3,
+    };
+    const previous = imuCalibrationStatus.value;
+    if (previous && order[previous.state] > order[incoming.state]) return;
+    imuCalibrationStatus.value = incoming;
+    if (['completed', 'failed', 'rejected'].includes(incoming.state)) void refreshStatus();
+  });
   unlistenPositionFrame = await listen<PositionFrameTelemetry>('payload-position-frame', event => {
     console.info('[telemetry-ui] VTOL gravity-aligned frame received', event.payload);
     positioningFrame.value = event.payload;
@@ -470,6 +554,7 @@ onUnmounted(() => {
   unlistenPosition?.();
   unlistenPositionStatus?.();
   unlistenPositionFrame?.();
+  unlistenImuCalibration?.();
   if (isArmed.value || status.value.pending_action === 'arm') void invoke('send_control', { commandType: 'disarm', vxMS: 0, vyMS: 0, yawRateRadS: 0 });
 });
 </script>
@@ -530,9 +615,35 @@ onUnmounted(() => {
       </aside>
     </section>
 
+    <section class="panel imu-calibration-panel">
+      <div class="section-title">
+        <div><span class="eyebrow">MAINTENANCE · D3K BLE REQUEST</span><h2>IMU calibration</h2></div>
+        <span class="calibration-state" :class="`calibration-${imuCalibrationStatus?.state ?? 'idle'}`">{{ imuCalibrationStateLabel }}</span>
+      </div>
+      <div class="calibration-content">
+        <p class="hint calibration-description">
+          Request calibration from the configured payload IMU through the connected D3K BLE peer. The payload must be confirmed disarmed, its wheel outputs stopped, and physically stationary before starting.
+        </p>
+        <button class="primary calibration-button" :disabled="!imuCalibrationCanRequest" @click="requestImuCalibration">
+          {{ imuCalibrationPending ? 'CALIBRATION REQUEST PENDING' : 'REQUEST IMU CALIBRATION' }}
+        </button>
+      </div>
+      <div v-if="imuCalibrationStatus" class="calibration-result" aria-live="polite">
+        <p v-if="imuCalibrationStatus.message" class="calibration-message">{{ imuCalibrationStatus.message }}</p>
+        <div v-if="imuCalibrationStatus.result" class="calibration-metrics">
+          <span>Duration <b>{{ imuCalibrationStatus.result.elapsed_seconds === undefined ? '—' : `${imuCalibrationStatus.result.elapsed_seconds.toFixed(1)} s` }}</b></span>
+          <span>Magnetometer accuracy <b>{{ imuCalibrationStatus.result.magnetometer_accuracy ?? 'Unavailable' }}</b></span>
+          <span>Calibration data saved <b>{{ imuCalibrationStatus.result.calibration_data_saved === undefined ? '—' : imuCalibrationStatus.result.calibration_data_saved ? 'Yes' : 'No' }}</b></span>
+        </div>
+      </div>
+      <p class="hint calibration-caveat">
+        This interface confirms the payload's disarmed state and stopped wheel outputs; it cannot independently prove that the chassis is motionless. The BNO085 reports only its available calibration status. A stationary session does not guarantee full accelerometer or magnetometer calibration.
+      </p>
+    </section>
+
     <section class="panel positioning-panel">
       <div class="section-title">
-        <div><span class="eyebrow">UWB RANGE-ONLY FILTER · LIVE AUDIT</span><h2>VTOL gravity-aligned frame</h2></div>
+        <div><span class="eyebrow">UWB + IMU FUSION · LIVE AUDIT</span><h2>VTOL gravity-aligned frame</h2></div>
         <span class="position-live" :class="positioningStale ? 'stale' : 'live'">{{ positioningStatusLabel }}</span>
       </div>
       <p v-if="positioningFrame" class="frame-definition">
@@ -627,10 +738,10 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <p class="positioning-note">The joint ESKF fuses asynchronous UWB ranges with a noisy constraint from the body-frame velocity setpoint. Both sources update one position, velocity, yaw, yaw-rate state and covariance. Heading remains unavailable until translational motion makes it observable; the tag-to-chassis offset is then compensated, including its velocity contribution. This PR exposes and visualizes the state API; it does not implement the motion controller or use an IMU.</p>
+      <p class="positioning-note">The planar ESKF combines asynchronous UWB range corrections with calibrated accelerometer, gyroscope and magnetometer measurements. Inertial measurements propagate motion and heading between range updates; magnetic heading corrections are accepted only when the field magnitude is consistent. Wheel velocity setpoints remain a separate noisy motion constraint. The IMU mounting is assumed level and aligned with the chassis in this implementation.</p>
     </section>
 
-    <footer class="footer"><span>WASD · payload body axes</span><span>Q / E · rotate about plane normal</span><span>UWB + translation-motion ESKF · no IMU</span></footer>
+    <footer class="footer"><span>WASD · payload body axes</span><span>Q / E · rotate about plane normal</span><span>UWB + inertial ESKF · manual control</span></footer>
     <div v-if="error" class="error" role="alert">{{ error }}<button @click="error=''">Dismiss</button></div>
   </main>
 </template>

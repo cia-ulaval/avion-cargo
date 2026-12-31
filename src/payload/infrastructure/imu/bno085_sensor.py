@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import importlib
 import math
+import queue
 import threading
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
@@ -13,6 +16,19 @@ from loguru import logger
 from payload.domain.imu.calibration import ImuCalibrationResult
 from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
 from payload.infrastructure.imu.configuration import Bno085ImuConfiguration
+
+
+@dataclass(slots=True)
+class _CalibrationCommand:
+    duration_seconds: float
+    future: concurrent.futures.Future[ImuCalibrationResult]
+
+
+@dataclass(slots=True)
+class _ActiveCalibration:
+    started_at: float
+    deadline: float
+    future: concurrent.futures.Future[ImuCalibrationResult]
 
 
 class Bno085Sensor:
@@ -38,6 +54,8 @@ class Bno085Sensor:
         self.dropped_events = 0
         self._bus: Any = None
         self._device: Any = None
+        self._calibration_commands: queue.Queue[_CalibrationCommand] = queue.Queue()
+        self._active_calibration: _ActiveCalibration | None = None
 
     async def start(self) -> None:
         if self._running:
@@ -88,11 +106,20 @@ class Bno085Sensor:
             yield event
 
     async def calibrate_and_save(self, duration_seconds: float) -> ImuCalibrationResult:
-        if self._running:
-            raise RuntimeError("calibration must run before starting the BNO085 event worker")
+        """Request dynamic calibration on the acquisition thread.
+
+        The BNO085 is already open on the worker thread during normal payload
+        operation. Calibration must use that same device instance; opening a
+        second I2C handle or pausing acquisition would race the SH-2 report
+        stream.
+        """
         if duration_seconds <= 0 or not math.isfinite(duration_seconds):
             raise ValueError("duration_seconds must be finite and positive")
-        return await asyncio.to_thread(self._calibrate_and_save_sync, duration_seconds)
+        if not self._running:
+            raise RuntimeError("BNO085 must be running before calibration can be requested")
+        future: concurrent.futures.Future[ImuCalibrationResult] = concurrent.futures.Future()
+        self._calibration_commands.put(_CalibrationCommand(duration_seconds, future))
+        return await asyncio.wrap_future(future)
 
     def _create_device(self) -> tuple[Any, Any]:
         board = importlib.import_module("board")
@@ -153,6 +180,7 @@ class Bno085Sensor:
         }
         try:
             while not self._stop.is_set():
+                self._start_pending_calibration()
                 now = time.monotonic()
                 for name, interval in intervals.items():
                     if now < due[name]:
@@ -166,15 +194,19 @@ class Bno085Sensor:
                     self._sequences[name] += 1
                     event = event_type(timestamp, self._sequences[name], vector)
                     self._enqueue_from_thread(event)
+
+                self._finish_calibration_if_due()
                 next_due = min(due.values())
                 self._stop.wait(max(0.0005, min(0.005, next_due - time.monotonic())))
-        except BaseException:
+        except BaseException as exc:
             if not self._stop.is_set():
                 logger.exception("BNO085 acquisition worker failed")
-                loop = self._loop
-                if loop is not None and not loop.is_closed():
-                    loop.call_soon_threadsafe(self._offer, None)
+            self._fail_calibration(exc)
+            loop = self._loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._offer, None)
         finally:
+            self._fail_calibration(RuntimeError("BNO085 stopped before calibration completed"))
             if self._bus is not None:
                 try:
                     self._bus.deinit()
@@ -182,6 +214,59 @@ class Bno085Sensor:
                     logger.debug("BNO085 I²C bus deinitialization failed", exc_info=True)
                 self._bus = None
             self._device = None
+
+    def _start_pending_calibration(self) -> None:
+        try:
+            command = self._calibration_commands.get_nowait()
+        except queue.Empty:
+            return
+        if self._active_calibration is not None:
+            command.future.set_exception(RuntimeError("an IMU calibration is already in progress"))
+            return
+        try:
+            self._device.begin_calibration()
+        except BaseException as exc:
+            command.future.set_exception(exc)
+            return
+        started = time.monotonic()
+        self._active_calibration = _ActiveCalibration(
+            started_at=started,
+            deadline=started + command.duration_seconds,
+            future=command.future,
+        )
+        logger.info("BNO085 dynamic calibration started for {:.1f}s", command.duration_seconds)
+
+    def _finish_calibration_if_due(self) -> None:
+        active = self._active_calibration
+        if active is None or time.monotonic() < active.deadline:
+            return
+        self._active_calibration = None
+        try:
+            accuracy = int(self._device.calibration_status)
+            self._device.save_calibration_data()
+            result = ImuCalibrationResult(
+                elapsed_seconds=time.monotonic() - active.started_at,
+                magnetometer_accuracy=accuracy,
+                calibration_data_saved=True,
+            )
+        except BaseException as exc:
+            active.future.set_exception(exc)
+        else:
+            active.future.set_result(result)
+            logger.info("BNO085 calibration data saved; magnetometer accuracy={}", accuracy)
+
+    def _fail_calibration(self, error: BaseException) -> None:
+        active = self._active_calibration
+        self._active_calibration = None
+        if active is not None and not active.future.done():
+            active.future.set_exception(error)
+        while True:
+            try:
+                command = self._calibration_commands.get_nowait()
+            except queue.Empty:
+                break
+            if not command.future.done():
+                command.future.set_exception(error)
 
     def _enqueue_from_thread(self, event: ImuEvent) -> None:
         loop = self._loop
@@ -203,30 +288,3 @@ class Bno085Sensor:
             except asyncio.QueueEmpty:
                 pass
         queue.put_nowait(event)
-
-    def _calibrate_and_save_sync(self, duration_seconds: float) -> ImuCalibrationResult:
-        bus = None
-        try:
-            bus, device = self._create_device()
-            device.begin_calibration()
-            started = time.monotonic()
-            deadline = started + duration_seconds
-            # Access calibrated reports while the SH-2 calibration process runs;
-            # this drains the BNO085's I²C report queue in the same thread.
-            while time.monotonic() < deadline:
-                # The library raises until the first report of each enabled
-                # feature arrives. Treat that initial warm-up as normal.
-                self._read_latest(device, "acceleration")
-                self._read_latest(device, "gyro")
-                self._read_latest(device, "magnetic")
-                time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
-            accuracy = int(device.calibration_status)
-            device.save_calibration_data()
-            return ImuCalibrationResult(
-                elapsed_seconds=time.monotonic() - started,
-                magnetometer_accuracy=accuracy,
-                calibration_data_saved=True,
-            )
-        finally:
-            if bus is not None:
-                bus.deinit()

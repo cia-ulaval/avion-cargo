@@ -8,6 +8,8 @@ from typing import Any
 
 from loguru import logger
 
+from payload.domain.imu.calibration import ImuCalibrationResult
+
 from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
 from payload.infrastructure.imu.configuration import GazeboImuConfiguration
 
@@ -157,6 +159,26 @@ class GazeboImuSensor:
             if event is None:
                 return
             yield event
+
+
+    async def calibrate_and_save(self, duration_seconds: float) -> ImuCalibrationResult:
+        """Exercise the calibration request lifecycle in simulation.
+
+        Gazebo already supplies synthetic sensor measurements and has no SH-2
+        DCD store. This simulates the requested calibration interval and reports
+        that no physical-device calibration record was written.
+        """
+        if not self._running:
+            raise RuntimeError("Gazebo IMU must be running before calibration can be requested")
+        if duration_seconds <= 0:
+            raise ValueError("duration_seconds must be positive")
+        started = time.monotonic()
+        await asyncio.sleep(duration_seconds)
+        return ImuCalibrationResult(
+            elapsed_seconds=time.monotonic() - started,
+            magnetometer_accuracy=None,
+            calibration_data_saved=False,
+        )
 
     async def stop(self) -> None:
         self._running = False

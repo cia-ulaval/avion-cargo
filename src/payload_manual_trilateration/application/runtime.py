@@ -11,6 +11,8 @@ from loguru import logger
 from payload.application.omni_wheel_controller import OmniWheelController
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.imu.measurements import ImuEvent
+from payload.domain.imu.calibration import ImuCalibrationRequest
+from payload.application.imu.calibration_service import ImuCalibrationService
 from payload.domain.imu.sensor import ImuSensor
 from payload.domain.positioning.distance_sensor import DistanceSensor
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
@@ -36,7 +38,7 @@ class ManualControlLimits:
 
 
 class PositioningRuntime(Protocol):
-    """Structural interface shared by the legacy and range-only estimators."""
+    """Structural interface implemented by payload positioning estimators."""
 
     @property
     def snapshot(self) -> Any: ...
@@ -62,6 +64,7 @@ class ManualControlRuntime:
         positioning_runtime: PositioningRuntime | None = None,
         *,
         imu_sensor: ImuSensor | None = None,
+        imu_calibration_service: ImuCalibrationService | None = None,
     ) -> None:
         self._peer = peer
         self._wheel_controller = wheel_controller
@@ -69,6 +72,8 @@ class ManualControlRuntime:
         self._limits = limits
         self._positioning = positioning_runtime
         self._imu_sensor = imu_sensor
+        self._imu_calibration_service = imu_calibration_service
+        self._imu_calibration_task: asyncio.Task[None] | None = None
         self._armed = False
         self._current_setpoint: BodyVelocity | None = None
         self._session_id: str | None = None
@@ -109,14 +114,25 @@ class ManualControlRuntime:
                     imu_ready = asyncio.Event()
                     imu_task = group.create_task(self._consume_imu_events(imu_ready), name="manual-control-imu")
                     await imu_ready.wait()
+                # Do not consume queued calibration requests until the IMU has
+                # completed startup and its calibrator can safely use the live
+                # device instance. Requests may arrive as soon as BLE connects.
+                calibration_requests = group.create_task(
+                    self._consume_imu_calibration_requests(), name="manual-control-imu-calibration-requests"
+                )
                 await self._distance_sensor.start_ranging()
                 await stop_event.wait()
                 commands.cancel()
                 watchdog.cancel()
+                calibration_requests.cancel()
                 ranging.cancel()
                 if imu_task is not None:
                     imu_task.cancel()
         finally:
+            if self._imu_calibration_task is not None:
+                self._imu_calibration_task.cancel()
+                await asyncio.gather(self._imu_calibration_task, return_exceptions=True)
+                self._imu_calibration_task = None
             self._armed = False
             self._clear_watchdog()
             await self._cancel_stop_retry()
@@ -278,6 +294,10 @@ class ManualControlRuntime:
                     await self._report_status_safely(command.session_id, command.sequence)
 
                 elif command.command_type == "arm":
+                    if self._imu_calibration_task is not None and not self._imu_calibration_task.done():
+                        logger.warning("ignoring arm request while IMU calibration is in progress")
+                        await self._report_status_safely(command.session_id, command.sequence)
+                        continue
                     # Arming always starts from a confirmed zero output. Only
                     # acknowledge the arm after the stop request succeeds.
                     self._armed = False
@@ -351,6 +371,64 @@ class ManualControlRuntime:
             -s * velocity.vx_m_s + c * velocity.vy_m_s,
             velocity.yaw_rate_rad_s,
         )
+
+    async def _consume_imu_calibration_requests(self) -> None:
+        """Receive explicit calibration requests over the dedicated D3K BLE route."""
+        async for request in self._peer.calibration_requests():
+            async with self._state_lock:
+                if not request.operator_confirmed_stationary:
+                    rejection = "The operator must confirm that the payload is stationary before calibration"
+                elif self._imu_calibration_service is None or self._imu_sensor is None:
+                    rejection = "IMU calibration is unavailable because no calibratable IMU is configured"
+                elif self._armed:
+                    rejection = "Disarm the payload before requesting IMU calibration"
+                elif self._outputs_may_be_active or self._current_setpoint not in (None, BodyVelocity(0.0, 0.0, 0.0)):
+                    rejection = "Wheel outputs must be stopped before requesting IMU calibration"
+                elif self._imu_calibration_task is not None and not self._imu_calibration_task.done():
+                    rejection = "An IMU calibration is already in progress"
+                else:
+                    rejection = None
+                    task = asyncio.create_task(
+                        self._run_imu_calibration(request),
+                        name=f"imu-calibration-{request.request_id}",
+                    )
+                    self._imu_calibration_task = task
+
+            if rejection is not None:
+                await self._peer.send_imu_calibration_status(
+                    request.request_id, "rejected", message=rejection
+                )
+
+    async def _run_imu_calibration(self, request: ImuCalibrationRequest) -> None:
+        try:
+            await self._peer.send_imu_calibration_status(
+                request.request_id,
+                "running",
+                message="Keep the payload stationary until calibration completes.",
+            )
+            assert self._imu_calibration_service is not None
+            result = await self._imu_calibration_service.calibrate_and_save()
+            if result.calibration_data_saved:
+                message = "Calibration completed and calibration data was saved by the sensor."
+            else:
+                message = "Simulation calibration workflow completed; no physical sensor data was written."
+            await self._peer.send_imu_calibration_status(
+                request.request_id, "completed", message=message, result=result
+            )
+        except asyncio.CancelledError:
+            await self._peer.send_imu_calibration_status(
+                request.request_id, "failed", message="Calibration was interrupted by application shutdown."
+            )
+            raise
+        except Exception as exc:
+            logger.exception("IMU calibration request {} failed", request.request_id)
+            await self._peer.send_imu_calibration_status(
+                request.request_id, "failed", message=str(exc)[:240]
+            )
+        finally:
+            async with self._state_lock:
+                if self._imu_calibration_task is asyncio.current_task():
+                    self._imu_calibration_task = None
 
     async def _consume_imu_events(self, ready: asyncio.Event) -> None:
         if self._imu_sensor is None:

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 from payload.domain.body_velocity import BodyVelocity
+from payload.domain.imu.calibration import ImuCalibrationRequest, ImuCalibrationResult
+from payload.application.imu.calibration_service import ImuCalibrationService
 from payload_manual_trilateration.application.runtime import ManualControlLimits, ManualControlRuntime
 from payload_manual_trilateration.domain.manual_control import ManualControlCommand, ReferenceVelocity
 
@@ -11,6 +13,8 @@ from payload_manual_trilateration.domain.manual_control import ManualControlComm
 class FakePeer:
     def __init__(self):
         self.queue = asyncio.Queue()
+        self.calibration_queue = asyncio.Queue()
+        self.calibration_statuses = []
 
     async def start(self):
         pass
@@ -22,6 +26,16 @@ class FakePeer:
     async def events(self):
         while True:
             yield await self.queue.get()
+
+    async def calibration_requests(self):
+        while True:
+            request = await self.calibration_queue.get()
+            if request is None:
+                return
+            yield request
+
+    async def send_imu_calibration_status(self, request_id, state, *, message=None, result=None):
+        self.calibration_statuses.append((request_id, state, message, result))
 
 
 class FakeWheelController:
@@ -71,6 +85,42 @@ class FakeDistanceSensor:
         while True:
             await asyncio.sleep(1)
             yield None
+
+
+class FakeImuSensor:
+    async def start(self):
+        pass
+
+    async def stop(self):
+        pass
+
+    async def events(self):
+        while True:
+            await asyncio.sleep(1)
+            yield None
+
+
+class FakeCalibrator:
+    def __init__(self, *, blocked=False):
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.blocked = blocked
+        self.calls = 0
+
+    async def calibrate_and_save(self, duration_seconds):
+        self.calls += 1
+        self.started.set()
+        if self.blocked:
+            await self.release.wait()
+        return ImuCalibrationResult(0.01, 2, True)
+
+
+async def wait_until(predicate, timeout=1.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("condition was not reached")
+        await asyncio.sleep(0.005)
 
 
 @pytest.mark.asyncio
@@ -330,3 +380,142 @@ def test_manual_runtime_exposes_the_positioning_state_source():
     )
 
     assert runtime.latest_state() is state
+
+
+@pytest.mark.asyncio
+async def test_calibration_request_runs_only_when_disarmed_and_blocks_arming_until_complete():
+    peer = FakePeer()
+    wheels = FakeWheelController()
+    sensor = FakeDistanceSensor()
+    calibrator = FakeCalibrator(blocked=True)
+    runtime = ManualControlRuntime(
+        peer,
+        wheels,
+        sensor,
+        ManualControlLimits(command_timeout_ms=500),
+        imu_sensor=FakeImuSensor(),
+        imu_calibration_service=ImuCalibrationService(calibrator),
+    )
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(runtime.run(stop_event))
+    request = ImuCalibrationRequest("calibration-1", True)
+    try:
+        await peer.calibration_queue.put(request)
+        await asyncio.wait_for(calibrator.started.wait(), timeout=1)
+        await wait_until(lambda: any(item[1] == "running" for item in peer.calibration_statuses))
+
+        # A drive arm request cannot take effect during calibration.
+        await peer.queue.put(ManualControlCommand("session-a", 1, "arm"))
+        await asyncio.sleep(0.03)
+        assert runtime._armed is False
+        assert not wheels.commands
+
+        calibrator.release.set()
+        await wait_until(lambda: any(item[1] == "completed" for item in peer.calibration_statuses))
+        assert calibrator.calls == 1
+        completed = next(item for item in peer.calibration_statuses if item[1] == "completed")
+        assert completed[0] == request.request_id
+        assert completed[3].calibration_data_saved is True
+
+        # Once calibration has finished, the normal arm path works again.
+        await peer.queue.put(ManualControlCommand("session-a", 2, "arm"))
+        await wait_until(lambda: runtime._armed)
+    finally:
+        stop_event.set()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_calibration_request_is_rejected_when_manual_control_is_armed():
+    peer = FakePeer()
+    wheels = FakeWheelController()
+    sensor = FakeDistanceSensor()
+    calibrator = FakeCalibrator()
+    runtime = ManualControlRuntime(
+        peer,
+        wheels,
+        sensor,
+        ManualControlLimits(command_timeout_ms=500),
+        imu_sensor=FakeImuSensor(),
+        imu_calibration_service=ImuCalibrationService(calibrator),
+    )
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(runtime.run(stop_event))
+    try:
+        await peer.queue.put(ManualControlCommand("session-a", 1, "arm"))
+        await wait_until(lambda: runtime._armed)
+        await peer.calibration_queue.put(ImuCalibrationRequest("calibration-armed", True))
+        await wait_until(lambda: any(item[1] == "rejected" for item in peer.calibration_statuses))
+        assert calibrator.calls == 0
+        assert "Disarm" in next(item[2] for item in peer.calibration_statuses if item[1] == "rejected")
+    finally:
+        stop_event.set()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_calibration_request_requires_operator_stationary_confirmation():
+    peer = FakePeer()
+    wheels = FakeWheelController()
+    sensor = FakeDistanceSensor()
+    calibrator = FakeCalibrator()
+    runtime = ManualControlRuntime(
+        peer,
+        wheels,
+        sensor,
+        ManualControlLimits(command_timeout_ms=500),
+        imu_sensor=FakeImuSensor(),
+        imu_calibration_service=ImuCalibrationService(calibrator),
+    )
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(runtime.run(stop_event))
+    try:
+        await peer.calibration_queue.put(ImuCalibrationRequest("calibration-no-attestation", False))
+        await wait_until(lambda: any(item[1] == "rejected" for item in peer.calibration_statuses))
+        assert calibrator.calls == 0
+        assert "confirm" in next(item[2] for item in peer.calibration_statuses if item[1] == "rejected").lower()
+    finally:
+        stop_event.set()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_calibration_request_waits_until_imu_startup_finishes():
+    class DelayedImuSensor(FakeImuSensor):
+        def __init__(self):
+            self.start_entered = asyncio.Event()
+            self.release_start = asyncio.Event()
+
+        async def start(self):
+            self.start_entered.set()
+            await self.release_start.wait()
+
+    peer = FakePeer()
+    wheels = FakeWheelController()
+    sensor = FakeDistanceSensor()
+    imu_sensor = DelayedImuSensor()
+    calibrator = FakeCalibrator()
+    runtime = ManualControlRuntime(
+        peer,
+        wheels,
+        sensor,
+        ManualControlLimits(command_timeout_ms=500),
+        imu_sensor=imu_sensor,
+        imu_calibration_service=ImuCalibrationService(calibrator),
+    )
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(runtime.run(stop_event))
+    try:
+        await asyncio.wait_for(imu_sensor.start_entered.wait(), timeout=1)
+        await peer.calibration_queue.put(ImuCalibrationRequest("calibration-during-startup", True))
+        await asyncio.sleep(0.03)
+        assert calibrator.calls == 0
+
+        imu_sensor.release_start.set()
+        await asyncio.wait_for(calibrator.started.wait(), timeout=1)
+        await wait_until(lambda: any(item[1] == "completed" for item in peer.calibration_statuses))
+        assert calibrator.calls == 1
+    finally:
+        imu_sensor.release_start.set()
+        stop_event.set()
+        await task

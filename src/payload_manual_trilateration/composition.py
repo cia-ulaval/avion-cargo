@@ -8,6 +8,7 @@ from typing import Any, Callable
 from loguru import logger
 
 from payload.application.omni_wheel_controller import OmniWheelController
+from payload.application.imu.calibration_service import ImuCalibrationService
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
 from payload.infrastructure.imu.factory import create_imu_sensor
 from payload.domain.wheel_actuator import WheelActuator, WheelActuatorCapabilities
@@ -71,7 +72,7 @@ def build_manual_control_application(
     wheel_capabilities: Sequence[WheelActuatorCapabilities] | None = None,
     node_factory: Callable[..., Any] | None = None,
 ) -> ManualControlApplication:
-    """Build the range-only positioning application with its own D3K session and filter."""
+    """Build manual control with payload-owned UWB/IMU positioning and calibration."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -170,6 +171,11 @@ def build_manual_control_application(
         )
 
         imu_sensor = create_imu_sensor(manual_config.imu) if manual_config.imu is not None else None
+        imu_calibration_service = (
+            ImuCalibrationService(imu_sensor)
+            if imu_sensor is not None and callable(getattr(imu_sensor, "calibrate_and_save", None))
+            else None
+        )
         runtime = ManualControlRuntime(
             control_peer,
             wheel_controller,
@@ -177,6 +183,7 @@ def build_manual_control_application(
             limits or ManualControlLimits(),
             positioning_runtime,
             imu_sensor=imu_sensor,
+            imu_calibration_service=imu_calibration_service,
         )
         return ManualControlApplication(
             node,

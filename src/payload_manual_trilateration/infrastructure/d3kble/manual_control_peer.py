@@ -7,11 +7,18 @@ from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
 
-from d3kble import D3KNode
+from d3kble import D3KNode, IncomingRequest
 from loguru import logger
+
+from payload.domain.imu.calibration import ImuCalibrationRequest, ImuCalibrationResult, ImuCalibrationState
 
 from payload_manual_trilateration.domain.manual_control import ManualControlCommand, ReferenceVelocity
 from shared.infrastructure.d3kble.router import D3kbleMessageRouter, D3kbleRouteRegistration
+from payload_manual_trilateration.infrastructure.d3kble.imu_calibration_protocol import (
+    decode_calibration_request,
+    encode_calibration_accepted,
+    encode_calibration_status,
+)
 
 PROTOCOL_NAME = "payload-manual-control"
 PROTOCOL_VERSION = 2
@@ -85,7 +92,7 @@ def decode_manual_control_message(payload: Any) -> ManualControlCommand:
 
 
 class D3kbleManualControlPeer:
-    """Receive one-way manual-control messages from one configured BLE peer."""
+    """Receive manual-control messages and explicit calibration requests from one BLE peer."""
 
     def __init__(
         self,
@@ -109,6 +116,9 @@ class D3kbleManualControlPeer:
         self._queue_size = queue_size
         self._pending: deque[ManualControlCommand | object] = deque()
         self._available: asyncio.Event | None = None
+        self._calibration_requests: asyncio.Queue[ImuCalibrationRequest | None] | None = None
+        self._calibration_consumer_active = False
+        self._seen_calibration_requests: deque[str] = deque(maxlen=128)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._registration: D3kbleRouteRegistration | None = None
         self._consumer_active = False
@@ -147,9 +157,11 @@ class D3kbleManualControlPeer:
         await self._router.start()
         self._loop = loop
         self._available = asyncio.Event()
+        self._calibration_requests = asyncio.Queue(maxsize=self._queue_size)
         self._registration = self._router.register_peer(
             self.controller_peer_id,
             message_handler=self._on_message,
+            request_handler=self._on_request,
         )
 
     async def send_status(self, session_id: str, sequence: int, armed: bool, session_active: bool) -> None:
@@ -178,6 +190,77 @@ class D3kbleManualControlPeer:
             except Exception as exc:
                 logger.warning(
                     "manual-control state delivery to peer {} failed: {}",
+                    self.controller_peer_id,
+                    exc,
+                )
+
+        ticket.ack_future.add_done_callback(report_delivery_result)
+
+
+    async def _on_request(self, request: IncomingRequest) -> dict[str, Any]:
+        """Handle the dedicated D3K BLE IMU-calibration request route.
+
+        The transport request is acknowledged once it is safely queued. The
+        calibration itself runs asynchronously and reports progress/results as
+        ordinary payload-imu-calibration status messages.
+        """
+        calibration_request = decode_calibration_request(request.payload)
+        if calibration_request.request_id in self._seen_calibration_requests:
+            return encode_calibration_accepted(calibration_request.request_id)
+        queue = self._calibration_requests
+        if queue is None:
+            raise RuntimeError("manual-control peer has not started")
+        if queue.full():
+            raise RuntimeError("IMU calibration request queue is full")
+        queue.put_nowait(calibration_request)
+        self._seen_calibration_requests.append(calibration_request.request_id)
+        logger.info(
+            "accepted IMU calibration request {} from controller peer {}",
+            calibration_request.request_id,
+            self.controller_peer_id,
+        )
+        return encode_calibration_accepted(calibration_request.request_id)
+
+    async def calibration_requests(self) -> AsyncIterator[ImuCalibrationRequest]:
+        await self.start()
+        if self._calibration_consumer_active:
+            raise RuntimeError("manual-control peer supports one calibration-request consumer")
+        self._calibration_consumer_active = True
+        assert self._calibration_requests is not None
+        try:
+            while True:
+                request = await self._calibration_requests.get()
+                if request is None:
+                    return
+                yield request
+        finally:
+            self._calibration_consumer_active = False
+
+    async def send_imu_calibration_status(
+        self,
+        request_id: str,
+        state: ImuCalibrationState,
+        *,
+        message: str | None = None,
+        result: ImuCalibrationResult | None = None,
+    ) -> None:
+        payload = encode_calibration_status(request_id, state, message=message, result=result)
+        try:
+            ticket = self._node.comms.send(self.controller_peer_id, payload)
+        except Exception:
+            logger.exception(
+                "could not queue IMU calibration status {} for peer {}",
+                state,
+                self.controller_peer_id,
+            )
+            return
+
+        def report_delivery_result(future) -> None:
+            try:
+                future.result()
+            except Exception as exc:
+                logger.warning(
+                    "IMU calibration status delivery to peer {} failed: {}",
                     self.controller_peer_id,
                     exc,
                 )
@@ -508,6 +591,15 @@ class D3kbleManualControlPeer:
             self._pending.append(_EVENTS_CLOSED)
             if self._available is not None:
                 self._available.set()
+            if self._calibration_requests is not None:
+                try:
+                    self._calibration_requests.put_nowait(None)
+                except asyncio.QueueFull:
+                    try:
+                        self._calibration_requests.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                    self._calibration_requests.put_nowait(None)
 
         loop = self._loop
         if loop is None or loop.is_closed():

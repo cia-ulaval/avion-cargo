@@ -27,6 +27,8 @@ struct ControllerState {
     outbound: OutboundQueue,
     in_flight: Option<InFlightOutbound>,
     outbound_retry_after: Option<Instant>,
+    imu_calibration_request_id: Option<String>,
+    imu_calibration_started_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -35,6 +37,7 @@ enum OutboundKind {
     SafetyControl { command_type: String, sequence: u32 },
     Control { command_type: String, sequence: u32 },
     Status { sequence: u32 },
+    ImuCalibrationRequest { request_id: String, sequence: u32 },
     Drive { sequence: u32 },
 }
 
@@ -51,6 +54,7 @@ impl OutboundKind {
                 }
             }
             Self::Status { .. } => "status",
+            Self::ImuCalibrationRequest { .. } => "imu_calibration_request",
             Self::Drive { .. } => "drive",
         }
     }
@@ -61,6 +65,7 @@ impl OutboundKind {
             Self::SafetyControl { sequence, .. }
             | Self::Control { sequence, .. }
             | Self::Status { sequence }
+            | Self::ImuCalibrationRequest { sequence, .. }
             | Self::Drive { sequence } => Some(*sequence),
         }
     }
@@ -101,6 +106,7 @@ struct OutboundQueue {
     acknowledgements: VecDeque<PendingOutbound>,
     controls: VecDeque<PendingOutbound>,
     status: Option<PendingOutbound>,
+    imu_calibration: Option<PendingOutbound>,
     drive: Option<PendingOutbound>,
     pending_ack_ids: HashSet<String>,
     recently_acked_ids: VecDeque<String>,
@@ -157,6 +163,14 @@ impl OutboundQueue {
         self.status.replace(message).is_some()
     }
 
+    fn enqueue_imu_calibration(&mut self, message: PendingOutbound) -> bool {
+        if self.imu_calibration.is_some() {
+            return false;
+        }
+        self.imu_calibration = Some(message);
+        true
+    }
+
     fn enqueue_drive(&mut self, message: PendingOutbound) -> bool {
         let replaced = self.drive.replace(message).is_some();
         if replaced {
@@ -173,6 +187,9 @@ impl OutboundQueue {
         // routine application ACK traffic so continuous telemetry cannot
         // starve a user's arm request.
         if let Some(message) = self.controls.pop_front() {
+            return Some(message);
+        }
+        if let Some(message) = self.imu_calibration.take() {
             return Some(message);
         }
 
@@ -221,6 +238,7 @@ impl OutboundQueue {
             Safety,
             Control,
             Status,
+            ImuCalibration,
             Drive,
         }
         let destination = match &message.kind {
@@ -228,6 +246,7 @@ impl OutboundQueue {
             OutboundKind::SafetyControl { .. } => Destination::Safety,
             OutboundKind::Control { .. } => Destination::Control,
             OutboundKind::Status { .. } => Destination::Status,
+            OutboundKind::ImuCalibrationRequest { .. } => Destination::ImuCalibration,
             OutboundKind::Drive { .. } => Destination::Drive,
         };
         match destination {
@@ -237,6 +256,11 @@ impl OutboundQueue {
             Destination::Status => {
                 if self.status.is_none() {
                     self.status = Some(message);
+                }
+            }
+            Destination::ImuCalibration => {
+                if self.imu_calibration.is_none() {
+                    self.imu_calibration = Some(message);
                 }
             }
             Destination::Drive => {
@@ -268,6 +292,7 @@ impl OutboundQueue {
             + self.acknowledgements.len()
             + self.controls.len()
             + (self.status.is_some() as usize)
+            + (self.imu_calibration.is_some() as usize)
             + (self.drive.is_some() as usize)
     }
 }
@@ -289,6 +314,7 @@ struct ControllerStatus {
     controller_device_id: Option<u16>,
     last_error: Option<String>,
     peer_connected: bool,
+    imu_calibration_pending: bool,
 }
 
 #[derive(Deserialize)]
@@ -310,6 +336,8 @@ struct D3kbleEnvelope {
     v: u8,
     id: String,
     kind: String,
+    #[serde(default)]
+    reply_to: Option<String>,
     #[serde(default)]
     payload: Option<Value>,
 }
@@ -456,6 +484,7 @@ fn status_snapshot(state: &ControllerState) -> ControllerStatus {
         controller_device_id: state.controller_device_id,
         last_error: state.last_error.clone(),
         peer_connected: state.peer_connected,
+        imu_calibration_pending: state.imu_calibration_request_id.is_some(),
     }
 }
 
@@ -467,6 +496,55 @@ fn is_serial_io_error(error: &str) -> bool {
 
 fn emit_status(app: &AppHandle, state: &ControllerState) {
     let _ = app.emit("controller-status", status_snapshot(state));
+}
+
+const IMU_CALIBRATION_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn fail_pending_imu_calibration(app: &AppHandle, state: &mut ControllerState, message: &str) {
+    let Some(request_id) = state.imu_calibration_request_id.take() else {
+        state.imu_calibration_started_at = None;
+        return;
+    };
+    state.imu_calibration_started_at = None;
+    state.outbound.imu_calibration = None;
+    if state.in_flight.as_ref().is_some_and(|active| {
+        matches!(
+            &active.pending.kind,
+            OutboundKind::ImuCalibrationRequest { request_id: active_id, .. } if active_id == &request_id
+        )
+    }) {
+        state.in_flight = None;
+    }
+    let payload = json!({
+        "protocol": "payload-imu-calibration",
+        "version": 1,
+        "type": "status",
+        "request_id": request_id,
+        "state": "failed",
+        "message": message,
+    });
+    let _ = app.emit("payload-imu-calibration-status", payload);
+    emit_status(app, state);
+}
+
+fn expire_pending_imu_calibration(app: &AppHandle, state: &mut ControllerState) {
+    if state.imu_calibration_request_id.is_none() {
+        return;
+    }
+    if state.port.is_none() || !state.peer_connected {
+        fail_pending_imu_calibration(app, state, "D3K BLE connection was lost before calibration completed.");
+        return;
+    }
+    if state
+        .imu_calibration_started_at
+        .is_some_and(|started| started.elapsed() >= IMU_CALIBRATION_RESPONSE_TIMEOUT)
+    {
+        fail_pending_imu_calibration(
+            app,
+            state,
+            "No calibration result was received from the payload within 30 seconds.",
+        );
+    }
 }
 
 fn queue_comms_ack(
@@ -760,6 +838,7 @@ fn handle_events(
                 let peer_id = u16::from_le_bytes([event.payload[0], event.payload[1]]);
                 if peer_id == state.payload_peer_id {
                     state.peer_connected = false;
+                    fail_pending_imu_calibration(app, state, "Payload BLE peer disconnected during calibration.");
                     if let Some(active) = state.in_flight.take() {
                         if active.peer_id == peer_id {
                             eprintln!(
@@ -810,6 +889,37 @@ fn handle_events(
                         }
                     };
 
+                    // D3K BLE request/response envelopes use reply_to for correlation.
+                    // They are not application-message ACKs and must not be ACKed again.
+                    if envelope.kind == "response" {
+                        if state.imu_calibration_request_id.as_deref() == envelope.reply_to.as_deref() {
+                            let response = envelope.payload.unwrap_or(Value::Null);
+                            let response_status = response.get("status").and_then(Value::as_str).unwrap_or("error");
+                            if response_status == "ok" {
+                                if let Some(mut content) = response.get("content").cloned() {
+                                    if let Some(object) = content.as_object_mut() {
+                                        object.insert("request_id".into(), json!(state.imu_calibration_request_id));
+                                    }
+                                    let _ = app.emit("payload-imu-calibration-status", content);
+                                }
+                            } else {
+                                let payload = json!({
+                                    "protocol": "payload-imu-calibration",
+                                    "version": 1,
+                                    "type": "status",
+                                    "request_id": state.imu_calibration_request_id,
+                                    "state": "rejected",
+                                    "message": response.get("error").and_then(Value::as_str).unwrap_or("Payload rejected the calibration request")
+                                });
+                                state.imu_calibration_request_id = None;
+                                state.imu_calibration_started_at = None;
+                                let _ = app.emit("payload-imu-calibration-status", payload);
+                                emit_status(app, state);
+                            }
+                        }
+                        continue;
+                    }
+
                     // Application ACK envelopes resolve a ticket on the sender
                     // and must not themselves generate another application ACK.
                     if envelope.kind == "ack" {
@@ -855,6 +965,22 @@ fn handle_events(
                         retrieve_ms,
                         handle_started.elapsed().as_secs_f64() * 1000.0,
                     );
+                    if protocol == "payload-imu-calibration"
+                        && payload.get("version").and_then(Value::as_u64) == Some(1)
+                        && payload.get("type").and_then(Value::as_str) == Some("status")
+                    {
+                        let request_id = payload.get("request_id").and_then(Value::as_str);
+                        if request_id == state.imu_calibration_request_id.as_deref() {
+                            let calibration_state = payload.get("state").and_then(Value::as_str).unwrap_or("unknown");
+                            if matches!(calibration_state, "completed" | "failed" | "rejected") {
+                                state.imu_calibration_request_id = None;
+                                state.imu_calibration_started_at = None;
+                            }
+                            let _ = app.emit("payload-imu-calibration-status", payload);
+                            emit_status(app, state);
+                        }
+                        continue;
+                    }
                     if protocol.starts_with("payload-manual-position") {
                         if let Some(object) = payload.as_object_mut() {
                             object.insert("controller_received_unix_ms".into(), json!(unix_time_ms()));
@@ -1023,6 +1149,7 @@ async fn connect_controller(
 
     tauri::async_runtime::spawn_blocking(move || {
         with_controller(&app, |state| {
+            fail_pending_imu_calibration(&app, state, "Controller connection was replaced before calibration completed.");
             state.port = None;
             state.armed = false;
             state.armed_confirmed = false;
@@ -1034,6 +1161,8 @@ async fn connect_controller(
             state.outbound = OutboundQueue::default();
             state.in_flight = None;
             state.outbound_retry_after = None;
+            state.imu_calibration_request_id = None;
+            state.imu_calibration_started_at = None;
 
             let mut port = serialport::new(&port_name, baud_rate)
                 .timeout(Duration::from_millis(25))
@@ -1183,6 +1312,7 @@ async fn disconnect_controller(app: AppHandle) -> Result<(), String> {
         eprintln!("[controller-outbound] disarm drain worker failed: {error}");
     }
     with_controller(&app, |state| {
+        fail_pending_imu_calibration(&app, state, "Controller disconnected before calibration completed.");
         state.armed = false;
         state.armed_confirmed = false;
         state.session_active = false;
@@ -1192,6 +1322,8 @@ async fn disconnect_controller(app: AppHandle) -> Result<(), String> {
         state.outbound = OutboundQueue::default();
         state.in_flight = None;
         state.outbound_retry_after = None;
+        state.imu_calibration_request_id = None;
+        state.imu_calibration_started_at = None;
         emit_status(&app, state);
         Ok(())
     })
@@ -1327,6 +1459,82 @@ fn send_control_inner(
 }
 
 #[tauri::command]
+async fn request_imu_calibration(
+    app: AppHandle,
+    operator_confirmed_stationary: bool,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        request_imu_calibration_inner(&app, operator_confirmed_stationary)
+    })
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn request_imu_calibration_inner(
+    app: &AppHandle,
+    operator_confirmed_stationary: bool,
+) -> Result<String, String> {
+    with_controller(app, |state| {
+        if !operator_confirmed_stationary {
+            return Err("Confirm that the payload is stationary before requesting calibration".into());
+        }
+        if state.port.is_none() {
+            return Err("Connect a controller D3K node first".into());
+        }
+        if !state.peer_connected {
+            return Err("Controller D3K node is not connected to the payload BLE peer".into());
+        }
+        if !state.armed_confirmed || state.armed || state.pending_action.is_some() {
+            return Err("Disarm the payload and wait for confirmed disarmed status before calibration".into());
+        }
+        if state.imu_calibration_request_id.is_some() {
+            return Err("An IMU calibration request is already pending".into());
+        }
+
+        let sequence = state.sequence;
+        state.sequence = state.sequence.wrapping_add(1);
+        let request_id = format!("{}-imu-cal-{}", state.session_id, sequence);
+        let payload = json!({
+            "protocol": "payload-imu-calibration",
+            "version": 1,
+            "type": "request",
+            "request_id": request_id,
+            "operator_confirmed_stationary": operator_confirmed_stationary,
+        });
+        let envelope = json!({
+            "v": 1,
+            "id": request_id,
+            "kind": "request",
+            "payload": payload,
+        });
+        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
+        if bytes.len() > 496 {
+            return Err("D3K IMU calibration request exceeds 496 bytes".into());
+        }
+        let pending = PendingOutbound {
+            peer_id: state.payload_peer_id,
+            bytes,
+            kind: OutboundKind::ImuCalibrationRequest {
+                request_id: request_id.clone(),
+                sequence,
+            },
+            queued_at: Instant::now(),
+            attempts: 0,
+            source_d3k_message_id: None,
+        };
+        if !state.outbound.enqueue_imu_calibration(pending) {
+            return Err("An IMU calibration request is already queued".into());
+        }
+        state.imu_calibration_request_id = Some(request_id.clone());
+        state.imu_calibration_started_at = Some(Instant::now());
+        state.last_error = None;
+        handle_events(app, state, Vec::new());
+        emit_status(app, state);
+        Ok(request_id)
+    })
+}
+
+#[tauri::command]
 async fn refresh_peer_status(app: AppHandle) -> Result<ControllerStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let poll_started = Instant::now();
@@ -1339,6 +1547,11 @@ async fn refresh_peer_status(app: AppHandle) -> Result<ControllerStatus, String>
                         let was_connected = state.peer_connected;
                         state.peer_connected = connected;
                         if was_connected && !connected {
+                            fail_pending_imu_calibration(
+                                &app,
+                                state,
+                                "Payload BLE peer disconnected during calibration.",
+                            );
                             state.armed = false;
                             state.armed_confirmed = false;
                             state.session_active = false;
@@ -1361,6 +1574,7 @@ async fn refresh_peer_status(app: AppHandle) -> Result<ControllerStatus, String>
                     }
                     Err(error) => {
                         state.peer_connected = false;
+                        expire_pending_imu_calibration(&app, state);
                         if is_serial_io_error(&error) {
                             state.port = None;
                             state.armed = false;
@@ -1379,6 +1593,7 @@ async fn refresh_peer_status(app: AppHandle) -> Result<ControllerStatus, String>
             } else {
                 state.peer_connected = false;
             }
+            expire_pending_imu_calibration(&app, state);
             emit_status(&app, state);
             let snapshot = status_snapshot(state);
             eprintln!(
@@ -1417,6 +1632,8 @@ pub fn run() {
             outbound: OutboundQueue::default(),
             in_flight: None,
             outbound_retry_after: None,
+            imu_calibration_request_id: None,
+            imu_calibration_started_at: None,
         })))
         .invoke_handler(tauri::generate_handler![
             list_ports,
@@ -1424,7 +1641,8 @@ pub fn run() {
             disconnect_controller,
             get_status,
             refresh_peer_status,
-            send_control
+            send_control,
+            request_imu_calibration
         ])
         .run(tauri::generate_context!())
         .expect("error while running payload manual controller");
