@@ -1,4 +1,5 @@
 import math
+from pathlib import Path
 
 import pytest
 
@@ -6,6 +7,7 @@ from payload.application.omni_wheel_controller import OmniWheelController
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.wheel_actuator import WheelActuatorCapabilities
 from payload.domain.wheel_geometry import WheelTransform2D
+from payload.infrastructure.configuration import PayloadRuntimeConfiguration
 
 
 class FakeActuator:
@@ -54,6 +56,16 @@ def test_pure_yaw_rotation_produces_equal_wheel_speeds_for_symmetric_layout():
     velocities = controller.calculate_surface_velocities(BodyVelocity(0.0, 0.0, 1.0))
 
     assert velocities == pytest.approx((0.078, 0.078, 0.078))
+
+
+def test_gazebo_mission_uses_the_rolling_directions_and_not_the_axles():
+    root = Path(__file__).resolve().parents[3]
+    config = PayloadRuntimeConfiguration.from_file(root / "simulation/config/main_payload_config.json")
+    controller = OmniWheelController([wheel.transform for wheel in config.wheels], [FakeActuator() for _ in range(3)])
+
+    # Positive spin about the radial axles rolls clockwise in this SDF.
+    assert controller.calculate_surface_velocities(BodyVelocity(0, 0, 1)) == pytest.approx((-0.078,) * 3)
+    assert controller.calculate_surface_velocities(BodyVelocity(0.1, 0, 0)) == pytest.approx((0.05, 0.05, -0.1))
 
 
 def test_scaled_wheel_velocities_are_clamped_after_float_rounding():
