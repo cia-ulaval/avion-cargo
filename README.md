@@ -32,6 +32,9 @@ Le superviseur de lacet Python a été supprimé.
 
 ## Documentation
 
+Le [guide de contrôle du véhicule au sol](docs/controle-vehicule.md) présente l’interface de la machine à états,
+le raccordement de la source de position et le test de déplacement autonome dans Gazebo.
+
 Consultez le **[wiki du projet](https://github.com/cia-ulaval/avion-cargo/wiki)** pour l’installation,
 la calibration de la caméra, les essais en simulation, l’utilisation sur Raspberry Pi et la configuration.
 
