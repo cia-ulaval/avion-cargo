@@ -58,3 +58,28 @@ def test_an_unreachable_parking_position_reports_a_blocked_zone_even_with_latera
 
     assert decision.mode is MotionMode.FAILED
     assert decision.failure.code == "zone_blocked"
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_lateral_error_in_the_funnel_cannot_project_onto_the_next_arc(side):
+    plan = plan_park(GEOMETRY.pickup, Vec2(0.45, side * 0.55), GEOMETRY)
+    follower = PathFollower(plan)
+    first = follower.step(0.0, 0.0, _fix(Vec2(-0.565, side * 0.056), 0.0))
+    assert first.mode is MotionMode.CLOSED_LOOP
+
+    decision = follower.step(0.1, 0.0, _fix(Vec2(-0.570, side * 0.061), 0.1))
+
+    assert decision.mode is MotionMode.FAILED
+    assert decision.failure.code == "off_path"
+    assert decision.velocity.vx_m_s == decision.velocity.vy_m_s == 0.0
+
+
+def test_a_position_close_to_the_next_arc_stays_aligned_until_leaving_the_funnel():
+    plan = plan_park(GEOMETRY.pickup, Vec2(0.45, 0.55), GEOMETRY)
+    follower = PathFollower(plan)
+    first = follower.step(0.0, 0.0, _fix(Vec2(-0.61, 0.027), 0.0))
+    assert first.velocity.vx_m_s < 0.0
+    assert first.velocity.vy_m_s < 0.0
+
+    after = follower.step(0.1, 0.0, _fix(Vec2(GEOMETRY.arc_end.x - 0.001, 0.027), 0.1))
+    assert after.velocity.vy_m_s > 0.0

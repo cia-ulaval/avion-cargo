@@ -207,6 +207,29 @@ class PlannedPath:
         limits += [zone.max_cross_track_m for zone in self.lateral_zones if zone.interval.contains(distance_m)]
         return min(limits)
 
+    def project(self, point: Vec2, hint_m: float) -> Projection:
+        """Keep a straight, laterally constrained leg active until its exit is crossed.
+
+        Near the end of the funnel a sideways error alone can make the next arc
+        closer. Turning there would bypass the funnel's lateral limit.
+        """
+        projection = self.path.project(point, hint_m)
+        for zone in self.lateral_zones:
+            interval = zone.interval
+            if not interval.contains(hint_m) or projection.progress_m <= interval.end_m:
+                continue
+            start = self.path.point_at(interval.start_m)
+            end = self.path.point_at(interval.end_m)
+            length_m = interval.end_m - interval.start_m
+            if length_m <= 0.0 or not math.isclose(start.distance_to(end), length_m):
+                continue
+            tangent = (end - start) * (1.0 / length_m)
+            offset = point - start
+            along_m = offset.dot(tangent)
+            if along_m < length_m:
+                return Projection(interval.start_m + max(0.0, along_m), tangent.cross(offset), tangent)
+        return projection
+
     def speed_limit_at(self, distance_m: float) -> float:
         return self.speed_limit_between(distance_m, distance_m)
 

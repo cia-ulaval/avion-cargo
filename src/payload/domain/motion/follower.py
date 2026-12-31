@@ -179,7 +179,7 @@ class PathFollower:
         if problem is not None:
             return self._hold(elapsed_s, problem)
         assert fix is not None
-        projection = self._plan.path.project(fix.position, self._progress_m)
+        projection = self._plan.project(fix.position, self._progress_m)
         tangent = projection.tangent
         limits = self._limits_at(projection.progress_m)
         lateral_reach_m = fix.uncertainty.reach_along(tangent.left_normal(), self._config.sigma_factor)
