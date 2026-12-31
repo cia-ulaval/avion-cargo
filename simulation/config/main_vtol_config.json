@@ -40,6 +40,7 @@
       "vision_exit_m": 40,
       "plan_tolerance_m": 5,
       "simulated_operation": "deposit",
+      "parking_target_m": [-0.74, 0.0, 0.0],
       "latitude_deg": 27.9780703,
       "longitude_deg": -82.0250184,
       "ground_timeout_s": 45.0,

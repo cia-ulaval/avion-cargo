@@ -1,6 +1,7 @@
 """Replay whole visits through the same composition and journal as the companion."""
 
 import asyncio
+import json
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
@@ -22,6 +23,7 @@ from vtol.domain.models import Pose3D
 from vtol.domain.payload_peer import PayloadPeer
 from vtol.domain.tracking import TargetMeasurement
 from vtol.infrastructure.persistence.intervention_repository import SQLiteInterventionRepository
+from vtol.infrastructure.persistence.vtol_application_configuration import VtolApplicationConfiguration
 
 DLZ = DlzDeliveryConfiguration(27.9780703, -82.0250184, 45, payload_id="cargo")
 PLAN = FlightPlan(
@@ -36,7 +38,7 @@ PLAN = FlightPlan(
 
 
 class Replay:
-    def __init__(self, db, sample):
+    def __init__(self, db, sample, dlz=DLZ):
         self.sample = sample
         self.acquired = None
         self.repository = SQLiteInterventionRepository(db)
@@ -49,7 +51,7 @@ class Replay:
         self.peer.request_undock.side_effect = lambda target, command_id: CommandReceipt(command_id, True)
         self.peer.request_dock.side_effect = lambda command_id: CommandReceipt(command_id, True)
         self.read = Mock(return_value=PayloadEvidence(True, True, False))
-        self.services = MissionServices(self.landing, self.drone, MissionConfiguration(dlz_delivery=DLZ), self.peer)
+        self.services = MissionServices(self.landing, self.drone, MissionConfiguration(dlz_delivery=dlz), self.peer)
         self.restart()
 
     def restart(self):
@@ -128,6 +130,33 @@ def flight(tmp_path, sample_drone_status):
     return Replay(tmp_path / "journal.sqlite", sample_drone_status)
 
 
+def test_deposit_sends_the_plane_local_parking_target_from_json(tmp_path, sample_drone_status, valid_config_data):
+    document = {
+        "autolanding": valid_config_data,
+        "d3kble": {"devices": [{"device_id": "anchor", "uart_device": "/dev/ttyUSB0"}]},
+        "mission": {
+            "dlz_delivery": {
+                "latitude_deg": DLZ.latitude_deg,
+                "longitude_deg": DLZ.longitude_deg,
+                "ground_timeout_s": DLZ.ground_timeout_s,
+                "payload_id": DLZ.payload_id,
+                "parking_target_m": [-0.74, 0.12, 0],
+            }
+        },
+    }
+    path = tmp_path / "vtol.json"
+    path.write_text(json.dumps(document))
+    dlz = VtolApplicationConfiguration.from_file(path).mission.dlz_delivery
+    replay = Replay(tmp_path / "journal.sqlite", sample_drone_status, dlz)
+
+    async def scenario():
+        record = await replay.land(0)
+        replay.peer.request_undock.assert_awaited_once_with(Position(-0.74, 0.12, 0), command_id=record.command_id)
+        await replay.cycle.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("between", ["disarmed", "missed_disarm", "restart"])
 def test_deposit_and_recovery_on_same_renumbered_plan(flight, between):
     async def scenario():
@@ -157,7 +186,7 @@ def test_deposit_and_recovery_on_same_renumbered_plan(flight, between):
         result = DockingSucceeded(second.command_id)
         await flight.ground(36, result, result)
         await flight.depart(37)
-        flight.peer.request_undock.assert_awaited_once()
+        flight.peer.request_undock.assert_awaited_once_with(Position(0, 0, 0), command_id=first.command_id)
         flight.peer.request_dock.assert_awaited_once_with(command_id=second.command_id)
         assert flight.read.call_count == 2
         assert flight.landing.start.await_count == flight.landing.stop.await_count == 2
@@ -281,3 +310,12 @@ def test_restart_after_departure_request_never_replays_arm(flight):
 def test_invalid_approach_configuration_is_rejected(change):
     with pytest.raises(ValueError):
         replace(DLZ, **change)
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["000", [1, 2], [1, 2, 0, 0], [True, 0, 0], [0, "1", 0], [0, float("nan"), 0], [float("inf"), 0, 0], [1, 2, 3]],
+)
+def test_parking_target_must_be_a_finite_ground_position(target):
+    with pytest.raises(ValueError, match="parking_target_m"):
+        replace(DLZ, parking_target_m=target)

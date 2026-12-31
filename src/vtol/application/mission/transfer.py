@@ -12,9 +12,16 @@ from vtol.domain.payload_peer import PayloadPeer
 
 
 class TransferService:
-    def __init__(self, peer: PayloadPeer | None, simulated_confirmation_s: float | None):
+    def __init__(
+        self,
+        peer: PayloadPeer | None,
+        simulated_confirmation_s: float | None,
+        *,
+        parking_target_m: tuple[float, float, float] | None = None,
+    ):
         self._peer = peer
         self._delay = simulated_confirmation_s
+        self._parking_target = Position(*parking_target_m) if parking_target_m is not None else Position(0, 0, 0)
         self._request: asyncio.Task[CommandReceipt] | None = None
         self._started: float | None = None
 
@@ -27,7 +34,7 @@ class TransferService:
         if self._peer is None or self._peer.payload_id != record.payload_id:
             raise RuntimeError("Expected payload is not connected")
         if record.operation is Operation.DEPOSIT:
-            request = self._peer.request_undock(Position(0, 0, 0), command_id=record.command_id)
+            request = self._peer.request_undock(self._parking_target, command_id=record.command_id)
         elif record.operation is Operation.RECOVERY:
             request = self._peer.request_dock(command_id=record.command_id)
         else:

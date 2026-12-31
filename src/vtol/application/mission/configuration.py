@@ -18,6 +18,7 @@ class DlzDeliveryConfiguration:
     vision_exit_m: float = 40.0
     plan_tolerance_m: float = 5.0
     simulated_operation: str = "unknown"
+    parking_target_m: tuple[float, float, float] | None = None  # (x, y, z) in the plane frame
 
     def __post_init__(self) -> None:
         HoldPosition(self.latitude_deg, self.longitude_deg, 0.0)
@@ -45,6 +46,16 @@ class DlzDeliveryConfiguration:
             raise ValueError("vision_exit_m must be larger than vision_entry_m")
         if self.simulated_operation not in ("deposit", "recovery", "unknown"):
             raise ValueError("simulated_operation must be deposit, recovery or unknown")
+        target = self.parking_target_m
+        if target is not None:
+            if (
+                not isinstance(target, (list, tuple))
+                or len(target) != 3
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not isfinite(v) for v in target)
+                or target[2] != 0
+            ):
+                raise ValueError("parking_target_m must contain three finite plane-local coordinates with z = 0")
+            object.__setattr__(self, "parking_target_m", tuple(target))
 
 
 @dataclass(frozen=True, slots=True)

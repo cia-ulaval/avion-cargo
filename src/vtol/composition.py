@@ -263,7 +263,7 @@ def build_mission_orchestrator(
         InterventionManager(repository, operations, dlz.payload_id),
         adapter,
         adapter,
-        TransferService(services.payload_peer, dlz.simulated_confirmation_s),
+        TransferService(services.payload_peer, dlz.simulated_confirmation_s, parking_target_m=dlz.parking_target_m),
         vision,
     )
     return MissionOrchestrator(context_provider, cycle)
