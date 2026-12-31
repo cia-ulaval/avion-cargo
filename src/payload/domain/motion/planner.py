@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 from payload.domain.motion.geometry import Vec2, require_finite
 from payload.domain.motion.path import Interval, LateralZone, Path, PlannedPath, SpeedZone
@@ -102,9 +103,12 @@ def _line_points(start: Vec2, end: Vec2) -> list[Vec2]:
 
 
 def _arc_points(center: Vec2, radius_m: float, start_angle: float, sweep: float) -> list[Vec2]:
-    count = max(1, math.ceil(abs(sweep) * radius_m / _SAMPLE_STEP_M))
-    angles = [start_angle + sweep * index / count for index in range(count + 1)]
-    return [center + Vec2(math.cos(angle), math.sin(angle)) * radius_m for angle in angles]
+    """Intersections of successive tangents, keeping the entire polyline outside the disc."""
+    count = max(1, math.ceil(abs(sweep) * radius_m / _SAMPLE_STEP_M), math.ceil(abs(sweep) / (math.pi / 2)))
+    step = sweep / count
+    outer_radius = radius_m / math.cos(step / 2)
+    angles = (start_angle + step * (index + 0.5) for index in range(count))
+    return [center + Vec2(math.cos(angle), math.sin(angle)) * outer_radius for angle in angles]
 
 
 def _tangent_angle(center: Vec2, radius_m: float, point: Vec2) -> tuple[float, float]:
@@ -129,7 +133,7 @@ def _around_disc(start: Vec2, goal: Vec2, disc: Disc, counter_clockwise: bool) -
     leave = disc.center + Vec2(math.cos(leave_angle), math.sin(leave_angle)) * disc.radius_m
     join = disc.center + Vec2(math.cos(join_angle), math.sin(join_angle)) * disc.radius_m
     arc = _arc_points(disc.center, disc.radius_m, leave_angle, sweep)
-    return _line_points(start, leave) + arc[1:] + _line_points(join, goal)[1:]
+    return _line_points(start, leave) + arc + _line_points(join, goal)
 
 
 def _segment_clears_disc(start: Vec2, end: Vec2, disc: Disc) -> bool:
@@ -140,25 +144,10 @@ def _segment_clears_disc(start: Vec2, end: Vec2, disc: Disc) -> bool:
 
 
 def _keeps_away(points: Sequence[Vec2], other: Vec2 | None, separation_m: float) -> bool:
-    return other is None or all(point.distance_to(other) >= separation_m - _ON_BOUNDARY_TOLERANCE_M for point in points)
-
-
-def _acceptable(
-    points: Sequence[Vec2],
-    disc: Disc,
-    zone: SafeZone | None,
-    edge_margin_m: float,
-    other: Vec2 | None = None,
-    separation_m: float = 0.0,
-) -> bool:
-    if not _keeps_away(points, other, separation_m):
-        return False
-    for point in points:
-        if disc.clearance_m(point) < -_ON_BOUNDARY_TOLERANCE_M:
-            return False
-        if zone is not None and zone.clearance_m(point) < edge_margin_m - _ON_BOUNDARY_TOLERANCE_M:
-            return False
-    return True
+    if other is None or separation_m == 0.0:
+        return True
+    exclusion = Disc(other, separation_m)
+    return all(_segment_clears_disc(a, b, exclusion) for a, b in pairwise(points))
 
 
 def plan_around_disc(
@@ -178,14 +167,27 @@ def plan_around_disc(
     `edge_margin_m` is dropped, which is how the choice of the side around the plane follows the
     edge of the DLZ. The start and the goal must themselves keep that margin. Another payload
     standing on the DLZ is a second obstacle: a candidate that comes closer than `separation_m`
-    (between centres) is dropped too. There is no detour search: when both senses are blocked the
-    plan is refused, and the plane chooses another waiting position.
+    (between centres) is dropped too. If the line is blocked by either obstacle, both directions
+    around the plane are tried. If neither works, the plane must choose another waiting position.
     """
-    require_finite(edge_margin_m=edge_margin_m)
-    if edge_margin_m < 0.0:
-        raise ValueError("edge_margin_m must not be negative")
-    if start.distance_to(goal) < 1e-6:
+    if start.distance_to(goal) < _ON_BOUNDARY_TOLERANCE_M:
         raise PlanningError("start_equals_goal", "The start and the goal are the same point.")
+    return Path(_transit_points(start, goal, disc, zone, edge_margin_m, other_payload, separation_m))
+
+
+def _transit_points(
+    start: Vec2,
+    goal: Vec2,
+    disc: Disc,
+    zone: SafeZone | None,
+    edge_margin_m: float,
+    other_payload: Vec2 | None,
+    separation_m: float,
+) -> list[Vec2]:
+    """A transit can have zero length when a longer path already starts or ends at the rear axis."""
+    require_finite(edge_margin_m=edge_margin_m, separation_m=separation_m)
+    if edge_margin_m < 0.0 or separation_m < 0.0:
+        raise ValueError("edge_margin_m and separation_m must not be negative")
     if disc.clearance_m(start) < -_ON_BOUNDARY_TOLERANCE_M:
         raise PlanningError("start_inside_keep_out", "The start point is inside the keep-out disc.")
     if disc.clearance_m(goal) < -_ON_BOUNDARY_TOLERANCE_M:
@@ -200,25 +202,30 @@ def plan_around_disc(
         raise PlanningError("goal_too_close_to_edge", "The goal point is too close to the safe zone edge.")
 
     for name, point in (("start", start), ("goal", goal)):
-        if not _keeps_away([point], other_payload, separation_m):
+        if other_payload is not None and point.distance_to(other_payload) < separation_m - _ON_BOUNDARY_TOLERANCE_M:
             raise PlanningError("other_payload_in_the_way", f"The {name} point is too close to the other payload.")
 
-    candidates: list[list[Vec2]] = []
+    # Both endpoints satisfy the convex zone constraint. A clear line is always shortest.
+    blocked_by_payload = False
     if _segment_clears_disc(start, goal, disc):
-        candidates.append(_line_points(start, goal))
-    else:
-        candidates.append(_around_disc(start, goal, disc, counter_clockwise=True))
-        candidates.append(_around_disc(start, goal, disc, counter_clockwise=False))
-    paths = [
-        Path(points)
-        for points in candidates
-        if _acceptable(points, disc, zone, edge_margin_m, other_payload, separation_m)
-    ]
-    if not paths:
-        if other_payload is not None and any(_acceptable(points, disc, zone, edge_margin_m) for points in candidates):
+        if _keeps_away((start, goal), other_payload, separation_m):
+            return _line_points(start, goal)
+        blocked_by_payload = True
+
+    candidates = []
+    for counter_clockwise in (True, False):
+        points = _around_disc(start, goal, disc, counter_clockwise)
+        if zone is not None and any(zone.clearance_m(p) < edge_margin_m - _ON_BOUNDARY_TOLERANCE_M for p in points):
+            continue
+        if not _keeps_away(points, other_payload, separation_m):
+            blocked_by_payload = True
+            continue
+        candidates.append(points)
+    if not candidates:
+        if blocked_by_payload:
             raise PlanningError("other_payload_in_the_way", "The other payload blocks every path around the plane.")
         raise PlanningError("no_free_path", "No path around the plane stays inside the safe zone.")
-    return min(paths, key=lambda path: path.length_m)
+    return min(candidates, key=lambda points: sum(a.distance_to(b) for a, b in pairwise(points)))
 
 
 def _final_approach_zone(path: Path, geometry: DockingGeometry) -> tuple[SpeedZone, ...]:
@@ -276,15 +283,15 @@ def plan_dock(
         leg = _inward_leg(start, zone, margin_m, geometry.start_outside_tolerance_m)
         if len(leg) > 1 and not _segment_clears_disc(start, leg[-1], geometry.disc):
             raise PlanningError("return_leg_inside_keep_out", "The return leg enters the keep-out disc.")
-    transit = plan_around_disc(
+    transit = _transit_points(
         leg[-1], geometry.arc_end, geometry.disc, zone, margin_m, other_payload, geometry.payload_separation_m
     )
-    leg_length_m = Path(leg).length_m if len(leg) > 1 else 0.0
-    to_gate_path = Path(leg[:-1] + list(transit.points) + _line_points(geometry.arc_end, geometry.gate)[1:])
-    entry_path = Path(_line_points(geometry.gate, geometry.pickup))
-    for path in (to_gate_path, entry_path):
-        if not _keeps_away(path.points, other_payload, geometry.payload_separation_m):
+    for segment in ((start, leg[-1]), (geometry.arc_end, geometry.gate, geometry.pickup)):
+        if not _keeps_away(segment, other_payload, geometry.payload_separation_m):
             raise PlanningError("other_payload_in_the_way", "The other payload is too close to the way in.")
+    leg_length_m = Path(leg).length_m if len(leg) > 1 else 0.0
+    to_gate_path = Path(leg[:-1] + transit + _line_points(geometry.arc_end, geometry.gate)[1:])
+    entry_path = Path(_line_points(geometry.gate, geometry.pickup))
     speed_zones = list(_final_approach_zone(to_gate_path, geometry))
     if leg_length_m > 0.0:
         speed_zones.append(SpeedZone(Interval(0.0, leg_length_m), geometry.approach_speed_m_s))
@@ -338,17 +345,19 @@ def plan_park(
         raise PlanningError(
             "deposit_not_on_axis", "The release point must be on the plane axis, in front of the arc end."
         )
+    if deposit.distance_to(target) < _ON_BOUNDARY_TOLERANCE_M:
+        raise PlanningError("start_equals_goal", "The release point and the parking target are the same point.")
     margin_m = geometry.edge_margin_m if edge_margin_m is None else edge_margin_m
     if zone is not None and min(zone.clearance_m(deposit), zone.clearance_m(geometry.arc_end)) < margin_m:
         raise PlanningError("rear_exit_outside_safe_zone", "The rear exit is too close to the safe zone edge.")
     exit_leg = _line_points(deposit, geometry.arc_end)
     exit_leg_length_m = deposit.x - geometry.arc_end.x
-    onward = plan_around_disc(
+    onward = _transit_points(
         geometry.arc_end, target, geometry.disc, zone, margin_m, other_payload, geometry.payload_separation_m
     )
-    path = Path(exit_leg + list(onward.points)[1:])
-    if not _keeps_away(path.points, other_payload, geometry.payload_separation_m):
+    if not _keeps_away((deposit, geometry.arc_end), other_payload, geometry.payload_separation_m):
         raise PlanningError("other_payload_in_the_way", "The other payload is too close to the way out.")
+    path = Path(exit_leg + onward[1:])
     zones = list(_final_approach_zone(path, geometry))
     if deposit.x > geometry.entry_fast_until_x_m:
         under_plane = Interval(0.0, deposit.x - geometry.entry_fast_until_x_m)
