@@ -301,7 +301,7 @@ class PathFollower:
             if arrival is not None:
                 return arrival
 
-        speed = self._speed_limit(projection.progress_m)
+        speed = self._speed_limit(projection, fix, now_s)
         if lateral_reach_m > limits.soft_m or abs(cross_track_m) > limits.soft_m:
             speed = min(speed, config.degraded_speed_m_s)
         along_track = min(speed, max(-speed, config.position_gain_per_s * remaining_m))
@@ -373,15 +373,17 @@ class PathFollower:
             cross_track_m=cross_track_m,
         )
 
-    def _speed_limit(self, projected_m: float) -> float:
-        """
-        Speed limit from where the position projects to a little ahead of the progress.
-
-        Progress is only known to within the position error, and it never goes back: when the projection
-        steps back, the limit of the stretch that the payload is really on still applies.
-        """
-        ahead = min(self._progress_m + self._config.zone_margin_m, self._plan.path.length_m)
-        return self._plan.speed_limit_between(min(projected_m, self._progress_m), ahead)
+    def _speed_limit(self, projection: Projection, fix: PositionFix, now_s: float) -> float:
+        """Keep the slowest limit compatible with the fix, including before a correction arrives."""
+        cfg = self._config
+        reach = fix.uncertainty.reach_along(projection.tangent, cfg.sigma_factor)
+        reach += self._plan.cruise_speed_m_s * max(0.0, now_s - fix.timestamp_s)
+        behind = max(0.0, projection.progress_m - reach)
+        ahead = max(
+            self._progress_m + cfg.zone_margin_m,
+            projection.progress_m + reach + self._plan.cruise_speed_m_s * cfg.control_period_s,
+        )
+        return self._plan.speed_limit_between(behind, min(ahead, self._plan.path.length_m))
 
     def _hold(self, step_s: float, reason: str) -> MotionDecision:
         self._arrival_since_s = None

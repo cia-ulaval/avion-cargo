@@ -94,8 +94,13 @@ def test_a_correction_larger_than_the_search_window_restores_the_previous_speed_
     spike = follower.step(0.0, 0.0, _fix(Vec2(-0.36, 0.0), 0.0, sigma_x=0.03))
     corrected = follower.step(PERIOD, 0.0, _fix(Vec2(corrected_x, 0.0), PERIOD))
 
+    # A 90 mm longitudinal reach at x = -360 mm still overlaps the slow zone.
+    assert 0.0 < -spike.velocity.vx_m_s <= GEOMETRY.entry_slow_speed_m_s
     assert corrected.progress_m == spike.progress_m
     assert 0.0 < -corrected.velocity.vx_m_s <= GEOMETRY.entry_slow_speed_m_s
+
+    precise = follower.step(2 * PERIOD, 0.0, _fix(Vec2(-0.36, 0.0), 2 * PERIOD))
+    assert -precise.velocity.vx_m_s == pytest.approx(GEOMETRY.transit_speed_m_s)
 
 
 def test_gate_braking_uses_distance_from_current_position_after_a_single_optimistic_fix():
