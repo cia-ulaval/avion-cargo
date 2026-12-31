@@ -226,8 +226,12 @@ class PlannedPath:
             tangent = (end - start) * (1.0 / length_m)
             offset = point - start
             along_m = offset.dot(tangent)
-            if along_m < length_m:
-                return Projection(interval.start_m + max(0.0, along_m), tangent.cross(offset), tangent)
+            cross_m = tangent.cross(offset)
+            # Sparse fixes can skip the turn entirely. Accept a fix back on the
+            # far side of the exit plane only when the next leg is closer by
+            # more than the whole lateral allowance of the constrained leg.
+            if along_m < length_m and abs(cross_m) <= abs(projection.cross_track_m) + zone.max_cross_track_m:
+                return Projection(interval.start_m + max(0.0, along_m), cross_m, tangent)
         return projection
 
     def speed_limit_at(self, distance_m: float) -> float:
