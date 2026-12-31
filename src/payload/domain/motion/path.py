@@ -131,14 +131,17 @@ class Path:
         first = self._segment_index(hint_m - back_m)
         last = self._segment_index(hint_m + ahead_m)
         best: tuple[float, float, float, Vec2] | None = None  # distance, progress, offset from the line, direction
-        for index in range(first, last + 1):
+        # Search in reverse to prefer the later leg on a tie. When a correction
+        # puts the nearest point at the lower edge of the window, keep looking
+        # backwards until the projection is no longer clipped by that edge.
+        for index in range(last, -1, -1):
             start, end = self._points[index], self._points[index + 1]
             segment = end - start
             length_sq = segment.dot(segment)
             fraction = min(max((point - start).dot(segment) / length_sq, 0.0), 1.0)
             closest = start + segment * fraction
             distance = point.distance_to(closest)
-            if best is None or distance <= best[0] + 1e-9:
+            if best is None or distance < best[0] - 1e-9:
                 length = math.sqrt(length_sq)
                 best = (
                     distance,
@@ -146,6 +149,8 @@ class Path:
                     segment.cross(point - start) / length,
                     segment * (1.0 / length),
                 )
+            if index <= first and best[1] > self._cumulative[index]:
+                break
         assert best is not None
         return Projection(progress_m=best[1], cross_track_m=best[2], tangent=best[3])
 

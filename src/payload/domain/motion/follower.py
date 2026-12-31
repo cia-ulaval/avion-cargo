@@ -48,6 +48,9 @@ class MotionMode(Enum):
 class MotionDecision:
     """
     What the payload should do for the next control period.
+
+    Progress is the furthest point reached. Remaining distance is based on the
+    latest accepted projection and can increase when a position is corrected.
     """
 
     velocity: BodyVelocity
@@ -134,6 +137,7 @@ class PathFollower:
         self._zone = zone
         self._config = config or FollowerConfig()
         self._progress_m = 0.0
+        self._remaining_m = plan.path.length_m
         self._last_time_s: float | None = None
         self._held_s = 0.0
         self._arrival_since_s: float | None = None
@@ -263,12 +267,13 @@ class PathFollower:
         config, plan = self._config, self._plan
         cross_track_m, tangent = projection.cross_track_m, projection.tangent
         self._progress_m = max(self._progress_m, projection.progress_m)
+        self._remaining_m = plan.path.length_m - projection.progress_m
 
         if abs(cross_track_m) >= limits.hard_m:
             return self._fail("off_path", "The payload is too far from its path.")
 
         end = plan.path.end
-        remaining_m = plan.path.length_m - self._progress_m
+        remaining_m = self._remaining_m
         if remaining_m <= 1e-9:
             remaining_m = (end - fix.position).dot(tangent)
         if plan.max_overshoot_m is not None:
@@ -343,7 +348,7 @@ class PathFollower:
             velocity=BodyVelocity(body.x, body.y, yaw_rate),
             mode=mode,
             progress_m=self._progress_m,
-            remaining_m=self._plan.path.length_m - self._progress_m,
+            remaining_m=self._remaining_m,
             cross_track_m=cross_track_m,
         )
 
@@ -385,7 +390,7 @@ class PathFollower:
             velocity=BodyVelocity(0.0, 0.0, 0.0),
             mode=mode,
             progress_m=self._progress_m,
-            remaining_m=self._plan.path.length_m - self._progress_m,
+            remaining_m=self._remaining_m,
             hold_reason=hold_reason,
             failure=failure,
         )

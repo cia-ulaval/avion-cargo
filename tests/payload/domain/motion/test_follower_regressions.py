@@ -2,7 +2,7 @@ import pytest
 
 from payload.domain.motion.follower import MotionMode, PathFollower, PositionFix
 from payload.domain.motion.geometry import Vec2
-from payload.domain.motion.planner import DockingGeometry, plan_park
+from payload.domain.motion.planner import DockingGeometry, plan_dock, plan_park
 from payload.domain.motion.uncertainty import PositionUncertainty
 from payload.domain.motion.zone import SafeZone
 
@@ -83,3 +83,31 @@ def test_a_position_close_to_the_next_arc_stays_aligned_until_leaving_the_funnel
 
     after = follower.step(0.1, 0.0, _fix(Vec2(GEOMETRY.arc_end.x - 0.001, 0.027), 0.1))
     assert after.velocity.vy_m_s > 0.0
+
+
+@pytest.mark.parametrize("corrected_x", [-0.292, -0.29049])
+def test_a_correction_larger_than_the_search_window_restores_the_previous_speed_limit(corrected_x):
+    plan = plan_park(GEOMETRY.pickup, Vec2(0.5, 0.6), GEOMETRY)
+    follower = PathFollower(plan)
+    spike = follower.step(0.0, 0.0, _fix(Vec2(-0.36, 0.0), 0.0, sigma_x=0.03))
+    corrected = follower.step(PERIOD, 0.0, _fix(Vec2(corrected_x, 0.0), PERIOD))
+
+    assert corrected.progress_m == spike.progress_m
+    assert 0.0 < -corrected.velocity.vx_m_s <= GEOMETRY.entry_slow_speed_m_s
+
+
+def test_gate_braking_uses_distance_from_current_position_after_a_single_optimistic_fix():
+    position = Vec2(-0.64, 0.0)
+    follower = PathFollower(plan_dock(position, GEOMETRY).to_gate)
+    for i in range(300):
+        t = i * PERIOD
+        fix = _fix(Vec2(-0.577, 0.0), t, sigma_x=0.03) if i == 6 else _fix(position, t)
+        decision = follower.step(t, 0.0, fix)
+        if i == 7:
+            assert decision.remaining_m == pytest.approx(position.distance_to(GEOMETRY.gate))
+            assert decision.velocity.vx_m_s > 0.03
+        if follower.finished:
+            break
+        position += Vec2(decision.velocity.vx_m_s, decision.velocity.vy_m_s) * PERIOD
+
+    assert decision.mode is MotionMode.ARRIVED
