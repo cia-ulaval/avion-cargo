@@ -40,10 +40,14 @@ def _write_world(path):
 
 class GazeboPayload:
     def __init__(self, path):
-        pytest.importorskip("gz.math7")  # register pose and quaternion bindings
-        self.sim = pytest.importorskip("gz.sim8")
-        self.double = pytest.importorskip("gz.msgs10.double_pb2").Double
-        self.node = pytest.importorskip("gz.transport13").Node()
+        import gz.math7  # noqa: F401  # registers pose and quaternion bindings
+        import gz.sim8 as sim
+        from gz.msgs10.double_pb2 import Double
+        from gz.transport13 import Node
+
+        self.sim = sim
+        self.double = Double
+        self.node = Node()
         self.chassis = None
         self.iteration = 0
         self.fixture = self.sim.TestFixture(str(path))
