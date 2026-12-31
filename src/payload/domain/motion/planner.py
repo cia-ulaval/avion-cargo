@@ -352,6 +352,7 @@ def plan_park(
         raise PlanningError("rear_exit_outside_safe_zone", "The rear exit is too close to the safe zone edge.")
     exit_leg = _line_points(deposit, geometry.arc_end)
     exit_leg_length_m = deposit.x - geometry.arc_end.x
+    gate_distance_m = min(exit_leg_length_m, max(0.0, deposit.x - geometry.gate.x))
     onward = _transit_points(
         geometry.arc_end, target, geometry.disc, zone, margin_m, other_payload, geometry.payload_separation_m
     )
@@ -366,6 +367,6 @@ def plan_park(
         path=path,
         cruise_speed_m_s=geometry.transit_speed_m_s,
         speed_zones=tuple(zones),
-        lateral_zones=(LateralZone(Interval(0.0, exit_leg_length_m), geometry.entry_capture_m),),
+        lateral_zones=(LateralZone(Interval(0.0, exit_leg_length_m), geometry.entry_capture_m, gate_distance_m),),
         yaw_rad=geometry.entry_yaw_rad,
     )

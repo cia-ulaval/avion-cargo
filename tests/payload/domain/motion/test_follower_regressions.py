@@ -61,13 +61,15 @@ def test_an_unreachable_parking_position_reports_a_blocked_zone_even_with_latera
 
 
 @pytest.mark.parametrize("side", [-1, 1])
-def test_lateral_error_in_the_funnel_cannot_project_onto_the_next_arc(side):
-    plan = plan_park(GEOMETRY.pickup, Vec2(0.45, side * 0.55), GEOMETRY)
+@pytest.mark.parametrize(("gate_x", "offset"), [(-0.576, 0.061), (-0.576, 0.120), (-0.60, 0.150)])
+def test_lateral_error_in_the_funnel_cannot_project_onto_the_next_arc(side, gate_x, offset):
+    geometry = DockingGeometry(gate_x_m=gate_x)
+    plan = plan_park(geometry.pickup, Vec2(0.45, side * 0.55), geometry)
     follower = PathFollower(plan)
     first = follower.step(0.0, 0.0, _fix(Vec2(-0.565, side * 0.056), 0.0))
     assert first.mode is MotionMode.CLOSED_LOOP
 
-    decision = follower.step(0.1, 0.0, _fix(Vec2(-0.570, side * 0.061), 0.1))
+    decision = follower.step(0.1, 0.0, _fix(Vec2(gate_x + 0.006, side * offset), 0.1))
 
     assert decision.mode is MotionMode.FAILED
     assert decision.failure.code == "off_path"

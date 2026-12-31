@@ -46,15 +46,23 @@ class SpeedZone:
 class LateralZone:
     """
     A stretch of a path with its own limit on the lateral error, in meters.
+
+    On a straight stretch, an optional turn_after_m marks a gate that must
+    be crossed along the axis before a sparse fix can skip the turn.
     """
 
     interval: Interval
     max_cross_track_m: float
+    turn_after_m: float | None = None
 
     def __post_init__(self) -> None:
         require_finite(max_cross_track_m=self.max_cross_track_m)
         if self.max_cross_track_m <= 0.0:
             raise ValueError("the lateral limit must be positive")
+        if self.turn_after_m is not None:
+            require_finite(turn_after_m=self.turn_after_m)
+            if not self.interval.contains(self.turn_after_m):
+                raise ValueError("the gate must be inside the lateral zone")
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,10 +240,11 @@ class PlannedPath:
             offset = point - start
             along_m = offset.dot(tangent)
             cross_m = tangent.cross(offset)
-            # Sparse fixes can skip the turn entirely. Accept a fix back on the
-            # far side of the exit plane only when the next leg is closer by
-            # more than the whole lateral allowance of the constrained leg.
-            if along_m < length_m and abs(cross_m) <= abs(projection.cross_track_m) + zone.max_cross_track_m:
+            # A sparse fix may skip the corner. Only accept that after the
+            # axial gate, when the next leg is clearly closer than this one.
+            past_gate = zone.turn_after_m is None or interval.start_m + along_m > zone.turn_after_m
+            on_next_leg = abs(cross_m) > abs(projection.cross_track_m) + zone.max_cross_track_m
+            if along_m < length_m and not (past_gate and on_next_leg):
                 return Projection(interval.start_m + max(0.0, along_m), cross_m, tangent)
         return projection
 
