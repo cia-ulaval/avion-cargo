@@ -111,3 +111,19 @@ def test_gate_braking_uses_distance_from_current_position_after_a_single_optimis
         position += Vec2(decision.velocity.vx_m_s, decision.velocity.vy_m_s) * PERIOD
 
     assert decision.mode is MotionMode.ARRIVED
+
+
+def test_gate_confirmation_requires_heading_and_its_uncertainty_to_fit_for_the_whole_hold():
+    plan = plan_dock(Vec2(-0.70, 0.0), GEOMETRY).to_gate
+    follower = PathFollower(plan)
+    for i in range(80):
+        t = i * PERIOD
+        yaw = 0.25 if i < 25 else 0.03
+        bound = 0.08 if i < 50 else 0.01
+        decision = follower.step(t, yaw, _fix(GEOMETRY.gate, t), yaw_error_rad=bound)
+        if i < 70:
+            assert decision.mode is MotionMode.CLOSED_LOOP
+            assert decision.velocity.yaw_rate_rad_s < 0.0
+        else:
+            assert decision.mode is MotionMode.ARRIVED
+            break

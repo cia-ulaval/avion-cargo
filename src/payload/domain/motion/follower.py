@@ -91,6 +91,8 @@ class FollowerConfig:
     # Hypothesis: time that a command lasts before the next position can correct it. To be set from
     # the real control rate and its latency.
     control_period_s: float = 0.05
+    # Includes the estimated heading error bound. Tune against the latch geometry.
+    arrival_yaw_tolerance_rad: float = 0.10
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -150,19 +152,30 @@ class PathFollower:
     def finished(self) -> bool:
         return self._finished is not None
 
-    def step(self, now_s: float, yaw_rad: float, fix: PositionFix | None, contact: bool = False) -> MotionDecision:
+    def step(
+        self,
+        now_s: float,
+        yaw_rad: float,
+        fix: PositionFix | None,
+        contact: bool = False,
+        *,
+        yaw_error_rad: float = 0.0,
+    ) -> MotionDecision:
         """
         Decide the velocity for the next control period. What the caller must provide:
 
         - `now_s`: the current time in seconds, on the same clock as the fix timestamps.
         - `yaw_rad`: the heading of the payload in the plane frame, counter-clockwise from the plane x axis.
+        - `yaw_error_rad`: uncertainty bound on that heading, including any known bias.
         - `fix`: the filtered position in the plane frame (meters) with its covariance in that frame,
           at one standard deviation and not underestimated, or None when there is none.
         - `contact`: True as soon as the payload touches what it was sent to reach (the latch). It is
           a success (CONTACT) only on a path that ends on contact, the entry. On any other path it
           stops the payload at once and fails with "unexpected_contact".
         """
-        require_finite(now_s=now_s, yaw_rad=yaw_rad)
+        require_finite(now_s=now_s, yaw_rad=yaw_rad, yaw_error_rad=yaw_error_rad)
+        if yaw_error_rad < 0:
+            raise ValueError("yaw_error_rad must not be negative")
         if self._finished is not None:
             return self._stopped(*self._finished)
         if self._started_s is None:
@@ -191,7 +204,7 @@ class PathFollower:
             return self._hold(elapsed_s, "uncertain_position")
         if self._outside_the_zone(fix, projection.progress_m):
             return self._fail("outside_safe_zone", "The payload is outside the safe zone.")
-        return self._follow(now_s, yaw_rad, fix, projection, lateral_reach_m, elapsed_s, limits)
+        return self._follow(now_s, yaw_rad, yaw_error_rad, fix, projection, lateral_reach_m, elapsed_s, limits)
 
     def _limits_at(self, progress_m: float) -> _Limits:
         hard_m = self._plan.cross_track_limit_at(progress_m, self._config.hard_cross_track_m)
@@ -258,6 +271,7 @@ class PathFollower:
         self,
         now_s: float,
         yaw_rad: float,
+        yaw_error_rad: float,
         fix: PositionFix,
         projection: Projection,
         lateral_reach_m: float,
@@ -283,7 +297,7 @@ class PathFollower:
                     return self._fail("contact_not_detected", "The end of the path was passed without any contact.")
                 return self._fail("overshoot", "The payload went beyond the end of its path.")
         if not plan.ends_on_contact:
-            arrival = self._arrival(now_s, fix)
+            arrival = self._arrival(now_s, fix, yaw_rad, yaw_error_rad)
             if arrival is not None:
                 return arrival
 
@@ -307,7 +321,7 @@ class PathFollower:
         self._held_s = max(0.0, self._held_s - config.hold_decay * min(elapsed_s, _MAX_STEP_S))
         return self._decision(MotionMode.CLOSED_LOOP, safe_command, yaw_rad, cross_track_m)
 
-    def _arrival(self, now_s: float, fix: PositionFix) -> MotionDecision | None:
+    def _arrival(self, now_s: float, fix: PositionFix, yaw_rad: float, yaw_error_rad: float) -> MotionDecision | None:
         """
         Arrival at the end of a path that does not end on contact: a certain position close to the end, held a while.
 
@@ -322,7 +336,14 @@ class PathFollower:
             self._at_end_since_s = None
         elif self._at_end_since_s is None and distance_m <= 2.0 * plan.arrival_tolerance_m:
             self._at_end_since_s = now_s
-        if distance_m <= plan.arrival_tolerance_m and fix.uncertainty.worst_std() <= config.arrival_max_sigma_m:
+        aligned = plan.yaw_rad is None or (
+            abs(wrap_angle(plan.yaw_rad - yaw_rad)) + yaw_error_rad <= config.arrival_yaw_tolerance_rad
+        )
+        if (
+            aligned
+            and distance_m <= plan.arrival_tolerance_m
+            and fix.uncertainty.worst_std() <= config.arrival_max_sigma_m
+        ):
             if self._arrival_since_s is None:
                 self._arrival_since_s = now_s
             if now_s - self._arrival_since_s >= plan.arrival_hold_s:
@@ -332,7 +353,7 @@ class PathFollower:
         if self._at_end_since_s is not None and now_s - self._at_end_since_s >= config.arrival_timeout_s:
             return self._fail(
                 "arrival_not_confirmed",
-                "The arrival was not held within the tolerance, with a small enough sigma, in time.",
+                "The required position, precision and heading were not held in time.",
             )
         return None
 
