@@ -29,7 +29,7 @@ class PayloadApplicationRuntime:
     def __init__(
         self,
         plane_peer: PlanePeer,
-        distance_sensor: DistanceSensor,
+        distance_sensor: DistanceSensor | None,
         *,
         transfers: TransferPort | None = None,
     ):
@@ -41,10 +41,13 @@ class PayloadApplicationRuntime:
     async def run(self, stop_event: asyncio.Event) -> None:
         async with asyncio.TaskGroup() as group:
             plane_task = group.create_task(self._consume_plane_events(group), name="payload-plane-events")
-            distance_task = group.create_task(self._consume_distance_events(), name="payload-distance-events")
+            distance_task = None
+            if self.distance_sensor is not None:
+                distance_task = group.create_task(self._consume_distance_events(), name="payload-distance-events")
             await stop_event.wait()
             plane_task.cancel()
-            distance_task.cancel()
+            if distance_task is not None:
+                distance_task.cancel()
             for task in self._pending.values():
                 task.cancel()
 
@@ -81,6 +84,7 @@ class PayloadApplicationRuntime:
             self._pending.pop(key, None)
 
     async def _consume_distance_events(self) -> None:
+        assert self.distance_sensor is not None
         async for event in self.distance_sensor.events():
             if isinstance(event, DistanceSample):
                 logger.debug(

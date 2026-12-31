@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
 
+from payload.application.controlled_transfers import ControlledTransfers
 from payload.application.runtime import PayloadApplicationRuntime
+from payload.application.transfers import TransferPort
+from payload.control import open_vehicle_controller
+from payload.domain.motion.geometry import Vec2
+from payload.domain.motion.zone import SafeZone
 from payload.infrastructure.configuration import PayloadRuntimeConfiguration
 from payload.infrastructure.d3kble import D3kbleDistanceSensor, D3kblePlanePeer
 from payload.infrastructure.simulated_transfers import SimulatedTransfers
+from shared.application import run_application
+from shared.contracts.payload_planar_state import StateEstimateSource
 from shared.infrastructure.d3kble import D3kbleMessageRouter
 
 
@@ -50,6 +58,7 @@ def build_payload_application(
     config: PayloadRuntimeConfiguration,
     *,
     node_factory: Callable[..., Any] | None = None,
+    transfers: TransferPort | None = None,
 ) -> PayloadApplication:
     """Build the mission-oriented payload application and its owned resources."""
     if node_factory is None:
@@ -89,15 +98,19 @@ def build_payload_application(
             router,
             plane_peer_id=config.plane_peer_id,
         )
-        transfers = None
-        if config.simulated_undock_confirmation_s is not None or config.simulated_dock_confirmation_s is not None:
+        # External positioning owns its range streams. Only the legacy runtime
+        # without a controller consumes the raw diagnostic feed.
+        diagnostic_sensor = distance_sensor if transfers is None else None
+        if transfers is None and (
+            config.simulated_undock_confirmation_s is not None or config.simulated_dock_confirmation_s is not None
+        ):
             transfers = SimulatedTransfers(
                 Path(os.environ.get("PAYLOAD_SIMULATION_DB", "data/simulated-transfers.sqlite3")),
                 config.payload_id,
                 undock_s=config.simulated_undock_confirmation_s,
                 dock_s=config.simulated_dock_confirmation_s,
             )
-        runtime = PayloadApplicationRuntime(plane_peer, distance_sensor, transfers=transfers)
+        runtime = PayloadApplicationRuntime(plane_peer, diagnostic_sensor, transfers=transfers)
         return PayloadApplication(node, router, plane_peer, distance_sensor, runtime)
     except BaseException:
         if plane_peer is not None:
@@ -120,3 +133,21 @@ def build_payload_application(
         except Exception:
             logger.exception("Could not close payload D3K node after startup failure")
         raise
+
+
+async def run_controlled_payload(
+    config: PayloadRuntimeConfiguration,
+    source: StateEstimateSource,
+    zone: SafeZone,
+    *,
+    contact: Callable[[], bool],
+    approve_entry: Callable[[str], Awaitable[bool]],
+    other_payload: Vec2 | None = None,
+    transfer_timeout_s: float = 45.0,
+) -> None:
+    """Run D3K mission commands against a live state source, never the timer simulator."""
+    async with open_vehicle_controller(
+        config, source, zone, contact=contact, other_payload=other_payload
+    ) as controller:
+        transfers = ControlledTransfers(controller, approve_entry, timeout_s=transfer_timeout_s)
+        await run_application(build_payload_application(config, transfers=transfers))
