@@ -4,6 +4,7 @@ import asyncio
 import sys
 from types import ModuleType
 
+from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample
 from payload.infrastructure.imu.bno085_sensor import Bno085Sensor
 from payload.infrastructure.imu.configuration import Bno085ImuConfiguration, ImuReportRates
 
@@ -107,7 +108,21 @@ def test_bno085_calibration_uses_documented_begin_and_save_calls(monkeypatch):
     device = _FakeDevice(bus, 0x4A)
     monkeypatch.setattr(sensor, "_create_device", lambda: (bus, device))
 
-    result = asyncio.run(sensor.calibrate_and_save(0.01))
+    async def run():
+        await sensor.start()
+        try:
+            reports = sensor.events()
+            gyro = await asyncio.wait_for(anext(reports), timeout=1.0)
+            acceleration = await asyncio.wait_for(anext(reports), timeout=1.0)
+            assert isinstance(gyro, GyroscopeSample)
+            assert isinstance(acceleration, AccelerometerSample)
+            assert gyro.timestamp_monotonic_ns <= acceleration.timestamp_monotonic_ns
+            assert not device.calibration_started
+            return await asyncio.wait_for(sensor.calibrate_and_save(0.01), timeout=1.0)
+        finally:
+            await sensor.stop()
+
+    result = asyncio.run(run())
 
     assert device.calibration_started
     assert device.calibration_saved

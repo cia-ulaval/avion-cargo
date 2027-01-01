@@ -22,10 +22,10 @@ def test_gazebo_imu_adapter_uses_acceleration_and_gyro_but_not_orientation():
     sensor._handle_imu_message(message)
 
     assert len(received) == 2
-    assert isinstance(received[0], AccelerometerSample)
-    assert isinstance(received[1], GyroscopeSample)
-    assert received[0].acceleration_m_s2 == (1.0, 2.0, 9.81)
-    assert received[1].angular_velocity_rad_s == (0.1, 0.2, 0.3)
+    assert isinstance(received[0], GyroscopeSample)
+    assert isinstance(received[1], AccelerometerSample)
+    assert received[0].angular_velocity_rad_s == (0.1, 0.2, 0.3)
+    assert received[1].acceleration_m_s2 == (1.0, 2.0, 9.81)
     assert received[0].timestamp_monotonic_ns == received[1].timestamp_monotonic_ns
 
 
