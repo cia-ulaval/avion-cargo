@@ -9,6 +9,7 @@ import numpy as np
 
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
+from payload.domain.imu.mount import ImuCompensator, ImuMount
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
 from payload.domain.positioning.position_estimator import PositionEstimator
 from shared.contracts.geometry import Position, PositionEstimate
@@ -62,6 +63,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         payload_to_tag_offset_xy_m: tuple[float, float] = (0.0, 0.0),
         max_initialization_condition: float = 1e6,
         max_iterations: int = 20,
+        imu_mount: ImuMount = ImuMount(),
         imu_acceleration_noise_std_m_s2: float = 0.25,
         imu_gyroscope_noise_std_rad_s: float = 0.03,
         magnetometer_heading_noise_std_rad: float = 0.2,
@@ -152,9 +154,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._last_motion_innovation_norm_m_s: float | None = None
         self._max_initialization_condition = float(max_initialization_condition)
         self._max_iterations = max_iterations
-        # The payload is modelled as planar and the IMU is mounted level with
-        # its axes aligned to the chassis. Accelerometer X/Y are therefore
-        # horizontal; Z (which includes gravity) is not integrated.
+        self._imu = ImuCompensator(imu_mount)
+        self._acceleration_time_us: int | None = None
         self._last_acceleration_body_xy: np.ndarray | None = None
         self._latest_magnetometer_heading: float | None = None
         self._magnetic_yaw_offset: float | None = None
@@ -306,11 +307,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
     def update_imu(self, event: ImuEvent) -> PositionEstimate | None:
         """Fuse one calibrated individual IMU report.
 
-        In this first implementation, timestamps are host-monotonic observation
-        times. The planar model assumes the IMU axes are aligned with a level
-        chassis; accelerometer X/Y are therefore horizontal and Z (which
-        includes gravity) is not integrated. A later BNO08x driver extension
-        can provide report-derived timestamps through the same event field.
+        Timestamps are host-monotonic observation times. The calibrated
+        sensor vectors are transformed once, before planar projection.
         """
         if not isinstance(event, (AccelerometerSample, GyroscopeSample, MagnetometerSample)):
             raise TypeError("event must be an IMU measurement")
@@ -329,24 +327,39 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
                 return None
             # Advance using the previous sample-and-hold input before replacing
             # it with the new report at this timestamp.
+            self._flush_pending_motion_update(timestamp_us)
             self._predict_to(timestamp_us)
 
         if isinstance(event, AccelerometerSample):
-            # The IMU is aligned to a level chassis in the current planar model.
-            # Gravity is retained in Z and does not enter the horizontal state.
-            self._last_acceleration_body_xy = np.asarray(event.acceleration_m_s2[:2], dtype=float)
+            origin = self._imu.acceleration_at_origin(event)
+            if origin is None:
+                self._clear_acceleration()
+                return self._latest_estimate
+            # Prediction tracks the UWB tag. The runtime converts its position
+            # and velocity back to the chassis origin exactly once at publication.
+            self._last_acceleration_body_xy = origin[:2] + self._imu.planar_rotation_acceleration(
+                event.timestamp_monotonic_ns, self._payload_to_tag_offset_xy_m
+            )
+            self._acceleration_time_us = timestamp_us
         elif isinstance(event, GyroscopeSample):
-            if self.initialized:
-                self._scalar_measurement_update(
-                    state_index=5,
-                    measurement=float(event.angular_velocity_rad_s[2]),
-                    variance=self._imu_gyroscope_variance,
-                    gate_sigma=self._outlier_gate_sigma,
-                )
+            omega = self._imu.update_gyro(event)
+            if omega is None:
+                self.rejected_imu_out_of_order += 1
+                return self._latest_estimate
+            if self.initialized and not self._scalar_measurement_update(
+                state_index=5,
+                measurement=float(omega[2]),
+                variance=self._imu_gyroscope_variance,
+                gate_sigma=self._outlier_gate_sigma,
+            ):
+                # Never use a rejected angular rate for a lever-arm correction.
+                self._imu.reset()
+                self._clear_acceleration()
+                return self._latest_estimate
         elif isinstance(event, MagnetometerSample):
-            field = np.asarray(event.magnetic_field_uT, dtype=float)
+            field = self._imu.magnetic_field(event)
             magnitude = float(np.linalg.norm(field))
-            if not math.isfinite(magnitude) or magnitude < 1e-6:
+            if not math.isfinite(magnitude) or math.hypot(field[0], field[1]) < 1e-6:
                 self.rejected_magnetic_measurements += 1
                 return self._latest_estimate
             if self._magnetic_field_norm_reference is None:
@@ -549,11 +562,26 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         covariance = self._symmetrize_and_floor(covariance)
         return point, rms, covariance
 
+    def _clear_acceleration(self) -> None:
+        self._last_acceleration_body_xy = None
+        self._acceleration_time_us = None
+
     def _predict_to(self, timestamp_us: int) -> None:
+        assert self._state_time_us is not None
+        # Split at expiration so a slow or disconnected IMU cannot keep
+        # accelerating the vehicle for the entire interval to the next range.
+        if self._acceleration_time_us is not None:
+            expires_us = self._acceleration_time_us + self._imu.MAX_GYRO_AGE_NS // 1000
+            if timestamp_us > expires_us:
+                self._predict_interval(expires_us)
+                self._clear_acceleration()
+        self._predict_interval(timestamp_us)
+
+    def _predict_interval(self, timestamp_us: int) -> None:
         assert self._state is not None and self._covariance is not None and self._state_time_us is not None
-        dt = max(0.0, (timestamp_us - self._state_time_us) / 1_000_000.0)
-        if dt == 0.0:
+        if timestamp_us <= self._state_time_us:
             return
+        dt = (timestamp_us - self._state_time_us) / 1_000_000.0
         transition = np.eye(6, dtype=float)
         transition[0, 2] = dt
         transition[1, 3] = dt
@@ -833,7 +861,11 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._pending_motion_timestamp_us = None
         self._pending_motion_velocity = None
         self._last_motion_innovation_norm_m_s = None
+        self._imu.reset()
+        self._clear_acceleration()
         self._magnetic_yaw_offset = None
+        self._latest_magnetometer_heading = None
+        self._magnetic_field_norm_reference = None
         self._latest_estimate = None
         self._accepted_ranges.clear()
         self._bootstrap_ranges.clear()

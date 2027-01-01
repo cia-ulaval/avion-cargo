@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 from payload.domain.body_velocity import BodyVelocity
+from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, MagnetometerSample
+from payload.domain.imu.mount import ImuMount
 from payload.domain.positioning.events import DistanceFailure, DistanceSample
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
 from shared.contracts.geometry import Position
@@ -466,12 +468,13 @@ def test_translation_heading_covariance_covers_noisy_async_range_trials():
     assert float(np.median(absolute_errors)) < 0.3
 
 
-def _make_host_timestamped_tracking_estimator():
+def _make_host_timestamped_tracking_estimator(**kwargs):
     import time
 
-    base_ns = time.monotonic_ns()
+    base_ns = time.monotonic_ns() // 1_000 * 1_000
     estimator = RangeMotionErrorStateKalmanFilter(
         ANCHORS,
+        **kwargs,
         tag_height_m=TAG_HEIGHT_M,
         range_std_m=0.02,
         acceleration_noise_std_m_s2=0.1,
@@ -511,8 +514,6 @@ def _make_host_timestamped_tracking_estimator():
 
 
 def test_imu_acceleration_propagates_planar_velocity_between_ranges():
-    from payload.domain.imu.measurements import AccelerometerSample
-
     estimator, base_ns = _make_host_timestamped_tracking_estimator()
     state_before = estimator.state_vector
     assert state_before is not None
@@ -528,8 +529,6 @@ def test_imu_acceleration_propagates_planar_velocity_between_ranges():
 
 
 def test_imu_gyroscope_propagates_yaw_between_measurements():
-    from payload.domain.imu.measurements import GyroscopeSample
-
     estimator, base_ns = _make_host_timestamped_tracking_estimator()
     yaw_before = estimator.state_vector[4]
 
@@ -541,8 +540,6 @@ def test_imu_gyroscope_propagates_yaw_between_measurements():
 
 
 def test_magnetometer_corrects_heading_only_after_translation_alignment():
-    from payload.domain.imu.measurements import MagnetometerSample
-
     estimator, base_ns = _make_host_timestamped_tracking_estimator()
     yaw_before = estimator.state_vector[4]
 
@@ -567,8 +564,6 @@ def test_magnetometer_corrects_heading_only_after_translation_alignment():
 
 
 def test_magnetometer_rejects_measurements_with_large_field_magnitude_change():
-    from payload.domain.imu.measurements import MagnetometerSample
-
     estimator, base_ns = _make_host_timestamped_tracking_estimator()
     estimator.update_imu(MagnetometerSample(base_ns + 10_000_000, 1, (45.0, 0.0, 20.0)))
     previous = estimator.latest_estimate
@@ -577,3 +572,45 @@ def test_magnetometer_rejects_measurements_with_large_field_magnitude_change():
 
     assert result is previous
     assert estimator.rejected_magnetic_measurements == 1
+
+
+def test_eskf_is_invariant_to_imu_mount_during_accelerated_turn_with_an_offset_uwb_tag():
+    centered, t0 = _make_host_timestamped_tracking_estimator()
+    # Rx(+90), Rz(+90) maps raw (y, z, x) to chassis (x, y, z).
+    mount = ImuMount(position_m=(0.05, -0.03, 0.08), rpy_rad=(math.pi / 2, 0, math.pi / 2))
+    displaced, t1 = _make_host_timestamped_tracking_estimator(imu_mount=mount)
+    for i in range(20):
+        dt_ns = (i + 1) * 10_000_000
+        rate = 0.7 + i * 0.01
+        alpha = 1.0 if i else 0.0
+        # Centripetal and tangential terms for (0.05, -0.03) m.
+        ax = 0.15 - 0.05 * rate**2 + 0.03 * alpha
+        ay = 0.03 * rate**2 + 0.05 * alpha
+        centered.update_imu(GyroscopeSample(t0 + dt_ns, i, (0, 0, rate)))
+        displaced.update_imu(GyroscopeSample(t1 + dt_ns, i, (0, rate, 0)))
+        centered.update_imu(AccelerometerSample(t0 + dt_ns, i, (0.15, 0, 9.81)))
+        displaced.update_imu(AccelerometerSample(t1 + dt_ns, i, (ay, 9.81, ax)))
+        centered.update_imu(MagnetometerSample(t0 + dt_ns, i, (40, -i * 0.3, -12)))
+        displaced.update_imu(MagnetometerSample(t1 + dt_ns, i, (-i * 0.3, -12, 40)))
+        np.testing.assert_allclose(displaced.state_vector, centered.state_vector, atol=1e-10)
+    np.testing.assert_allclose(displaced.state_covariance, centered.state_covariance, atol=1e-10)
+    assert displaced.state_vector[5] > 0.7
+
+
+def test_acceleration_expires_between_uwb_ranges():
+    estimator, t0 = _make_host_timestamped_tracking_estimator()
+    estimator.update_imu(AccelerometerSample(t0 + 1_000_000, 1, (1.0, 0, 9.81)))
+    before = np.asarray(estimator.state_vector)
+    estimator.update_imu(AccelerometerSample(t0 + 210_000_000, 2, (0, 0, 9.81)))
+    after = np.asarray(estimator.state_vector)
+    assert np.linalg.norm(after[2:4] - before[2:4]) == pytest.approx(0.1)
+
+
+def test_rejected_gyroscope_does_not_inject_acceleration_through_sensor_offset():
+    estimator, t0 = _make_host_timestamped_tracking_estimator(imu_mount=ImuMount(position_m=(0.05, 0, 0)))
+    estimator.update_imu(GyroscopeSample(t0, 1, (0, 0, 0)))
+    estimator.update_imu(GyroscopeSample(t0 + 10_000_000, 2, (0, 0, 100)))
+    before = estimator.state_vector
+    estimator.update_imu(AccelerometerSample(t0 + 10_000_000, 1, (0, 0, 9.81)))
+    estimator.update_imu(GyroscopeSample(t0 + 20_000_000, 3, (0, 0, 0)))
+    assert estimator.state_vector[2:4] == pytest.approx(before[2:4])

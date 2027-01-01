@@ -7,14 +7,13 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from payload.application.omni_wheel_controller import OmniWheelController
 from payload.application.imu.calibration_service import ImuCalibrationService
-from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
-from payload.infrastructure.imu.factory import create_imu_sensor
+from payload.application.omni_wheel_controller import OmniWheelController
+from payload.application.positioning_runtime import RangeMotionPositioningRuntime
 from payload.domain.wheel_actuator import WheelActuator, WheelActuatorCapabilities
 from payload.infrastructure.d3kble import D3kbleDistanceSensor
+from payload.infrastructure.imu.factory import create_imu_sensor
 from payload.infrastructure.wheel_actuators import create_wheel_actuator
-from payload.application.positioning_runtime import RangeMotionPositioningRuntime
 from payload_manual_trilateration.application.runtime import ManualControlLimits, ManualControlRuntime
 from payload_manual_trilateration.infrastructure.configuration import ManualPayloadTrilaterationConfiguration
 from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer import D3kbleManualControlPeer
@@ -155,12 +154,7 @@ def build_manual_control_application(
             tuple(wheel.transform for wheel in manual_config.wheels),
             actuators,
         )
-        positioning_estimator = RangeMotionErrorStateKalmanFilter(
-            config.state_estimation.geometry.anchor_positions_by_id,
-            tag_height_m=config.state_estimation.geometry.tag_height_m,
-            payload_to_tag_offset_xy_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m[:2],
-            **config.state_estimation.ekf.filter_kwargs(),
-        )
+        positioning_estimator = config.create_estimator()
         positioning_runtime = RangeMotionPositioningRuntime(
             positioning_estimator,
             payload_to_tag_offset_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m,

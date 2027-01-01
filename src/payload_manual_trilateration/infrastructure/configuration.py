@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from payload.domain.imu.mount import ImuMount
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
 from payload.infrastructure.configuration import (
     PayloadRuntimeConfigurationValidation,
@@ -230,13 +231,19 @@ class ManualPayloadTrilaterationConfiguration:
         config = cls(manual=manual, state_estimation=state_estimation)
 
         # Validate anchor observability and all filter parameters at startup.
-        RangeMotionErrorStateKalmanFilter(
-            config.state_estimation.geometry.anchor_positions_by_id,
-            tag_height_m=config.state_estimation.geometry.tag_height_m,
-            payload_to_tag_offset_xy_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m[:2],
-            **config.state_estimation.ekf.filter_kwargs(),
-        )
+        config.create_estimator()
         return config
+
+    def create_estimator(self) -> RangeMotionErrorStateKalmanFilter:
+        """Use the same geometry and IMU mounting for validation and operation."""
+        geometry = self.state_estimation.geometry
+        return RangeMotionErrorStateKalmanFilter(
+            geometry.anchor_positions_by_id,
+            tag_height_m=geometry.tag_height_m,
+            payload_to_tag_offset_xy_m=geometry.tag_offset_in_chassis_frame_m[:2],
+            imu_mount=self.manual.imu.mount if self.manual.imu is not None else ImuMount(),
+            **self.state_estimation.ekf.filter_kwargs(),
+        )
 
 
 def _parse_geometry(raw: Any) -> PositioningGeometryConfiguration:

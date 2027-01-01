@@ -59,3 +59,10 @@ def test_identity_mount_does_not_need_gyro_or_remove_real_acceleration():
     correction = ImuCompensator(ImuMount())
     acceleration = AccelerometerSample(0, 0, (1.2, 0.4, 9.81))
     np.testing.assert_array_equal(correction.acceleration_at_origin(acceleration), acceleration.acceleration_m_s2)
+
+
+def test_tag_rotation_is_restored_at_the_uwb_reference_point():
+    correction = ImuCompensator(ImuMount(position_m=(0.05, 0, 0)))
+    correction.update_gyro(GyroscopeSample(0, 1, (0, 0, 1.9)))
+    correction.update_gyro(GyroscopeSample(50_000_000, 2, (0, 0, 2)))
+    assert correction.planar_rotation_acceleration(50_000_000, (0.012, -0.006)) == pytest.approx((-0.036, 0.048))

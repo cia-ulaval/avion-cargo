@@ -85,5 +85,12 @@ class ImuCompensator:
             return None
         return acceleration - np.cross(self._alpha, self._arm) - np.cross(self._omega, np.cross(self._omega, self._arm))
 
+    def planar_rotation_acceleration(self, timestamp_ns: int, offset_xy_m: tuple[float, float]) -> np.ndarray:
+        """Acceleration of a planar reference point relative to the origin."""
+        if not self.has_fresh_gyro(timestamp_ns):
+            return np.zeros(2)
+        x, y = offset_xy_m
+        return self._alpha[2] * np.array([-y, x]) - self._omega[2] ** 2 * np.array([x, y])
+
     def magnetic_field(self, sample: MagnetometerSample) -> np.ndarray:
         return self._rotation @ sample.magnetic_field_uT

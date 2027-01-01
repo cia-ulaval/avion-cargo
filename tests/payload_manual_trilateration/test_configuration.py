@@ -274,3 +274,23 @@ def test_bias_bounds_are_required_and_non_negative(tmp_path):
 
     with pytest.raises(ValueError, match=r"position_bias_bound_m\[1\].*non-negative"):
         ManualPayloadTrilaterationConfiguration.from_file(negative_path)
+
+
+def test_trilateration_uses_the_configured_mount_for_gyro_fusion(tmp_path):
+    from payload.domain.imu.measurements import GyroscopeSample
+    from payload.domain.positioning.events import DistanceSample
+
+    raw = json.loads(CONFIG_PATH.read_text())
+    raw["imu"]["mount"] = {"position_m": [0.05, 0, 0], "rpy_rad": [math.pi / 2, 0, 0]}
+    path = tmp_path / "rotated.json"
+    path.write_text(json.dumps(raw))
+    config = ManualPayloadTrilaterationConfiguration.from_file(path)
+    estimator = config.create_estimator()
+    geometry = config.state_estimation.geometry
+    for i, (name, anchor) in enumerate(geometry.anchor_positions_by_id.items()):
+        distance = math.dist((0.1, 0.1, geometry.tag_height_m), (anchor.x, anchor.y, anchor.z))
+        estimator.update(DistanceSample(name, distance, i, received_at_monotonic_ns=0))
+
+    # The physical Y axis of this sensor points along the chassis Z axis.
+    estimator.update_imu(GyroscopeSample(10_000_000, 1, (0, 0.4, 0)))
+    assert estimator.state_vector[5] == pytest.approx(0.4, abs=0.005)
