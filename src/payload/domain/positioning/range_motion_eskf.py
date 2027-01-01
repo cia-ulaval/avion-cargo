@@ -45,6 +45,11 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
     published.
     """
 
+    # The manual payload commands up to 1 rad/s. The simulated wheel
+    # geometry allows about 2.6 rad/s. Reject gross spikes on all axes
+    # before they can rotate the vertical or enter the arm correction.
+    MAX_BODY_RATE_RAD_S = 6.0
+
     def __init__(
         self,
         anchors: Mapping[str, Position],
@@ -378,6 +383,8 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             return None
         up = None
         if self._tilt is not None:
+            if not self._imu.has_fresh_gyro(event.timestamp_monotonic_ns):
+                return None
             command = self._body_velocity
             stopped = (
                 math.hypot(command.vx_m_s, command.vy_m_s) < 0.01
@@ -396,30 +403,44 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         )
 
     def _update_gyro(self, event: GyroscopeSample) -> bool:
+        if math.hypot(*event.angular_velocity_rad_s) > self.MAX_BODY_RATE_RAD_S:
+            self._imu.reset()
+            self._clear_acceleration()
+            return False
         omega = self._imu.update_gyro(event)
         if omega is None:
             self.rejected_imu_out_of_order += 1
             return False
-        up = None
-        if self._tilt is not None:
+
+        # Linearize at the previous vertical. Only advance tilt after the
+        # innovation gate so one bad report cannot erase a valid alignment.
+        up = self._tilt.up_at(event.timestamp_monotonic_ns) if self._tilt is not None else None
+        if self._tilt is not None and up is None:
             self._tilt.update_gyro(event.timestamp_monotonic_ns, omega)
-            up = self._tilt.up_at(event.timestamp_monotonic_ns)
-            if up is None:
-                self._clear_acceleration()
-                return False
-        rate, _ = self._imu.yaw_kinematics(up)
-        if self.initialized and not self._scalar_measurement_update(
-            state_index=5,
-            measurement=rate,
-            variance=self._imu_gyroscope_variance,
-            gate_sigma=self._outlier_gate_sigma,
-        ):
-            # Never use a rejected angular rate for tilt or lever-arm correction.
-            self._imu.reset()
-            if self._tilt is not None:
-                self._tilt = ChassisTilt()
             self._clear_acceleration()
             return False
+        rate, _ = self._imu.yaw_kinematics(up)
+        if self._state is not None:
+            assert self._covariance is not None
+            # During a commanded start or stop, the constant-rate prediction
+            # understates uncertainty. Only widen it for measurements between
+            # the predicted and commanded rates. The command cannot turn the
+            # estimate on its own.
+            innovation = rate - self._state[5]
+            requested = self._body_velocity.yaw_rate_rad_s - self._state[5]
+            if innovation * requested > 0 and abs(innovation) <= abs(requested):
+                self._covariance[5, 5] = max(self._covariance[5, 5], innovation**2)
+            if not self._scalar_measurement_update(
+                state_index=5,
+                measurement=rate,
+                variance=self._imu_gyroscope_variance,
+                gate_sigma=self._outlier_gate_sigma,
+            ):
+                self._imu.reset()
+                self._clear_acceleration()
+                return False
+        if self._tilt is not None:
+            self._tilt.update_gyro(event.timestamp_monotonic_ns, omega)
         return True
 
     def _update_magnetometer(self, event: MagnetometerSample) -> bool:

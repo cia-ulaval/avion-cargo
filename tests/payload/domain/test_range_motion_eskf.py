@@ -616,13 +616,11 @@ def test_rejected_gyroscope_does_not_inject_acceleration_through_sensor_offset()
     assert estimator.state_vector[2:4] == pytest.approx(before[2:4])
 
 
-def test_eskf_on_a_slope_retains_horizontal_acceleration_and_levels_the_magnetic_heading():
-    # A pitched chassis and an independent 90-degree yaw of the IMU.
+def _stopped_with_tilt(pitch):
     mount = ImuMount(position_m=(0.05, 0, 0.06), rpy_rad=(0, 0, math.pi / 2))
     estimator, t0 = _make_host_timestamped_tracking_estimator(imu_mount=mount, tilt_compensation=True)
     estimator.set_body_velocity(BodyVelocity(0, 0, 0))
     point = Position(0.4 * math.cos(0.6), 0.4 * math.sin(0.6), TAG_HEIGHT_M)
-    pitch = 0.32
     sine, cosine = math.sin(pitch), math.cos(pitch)
 
     def raw(x, y, z):
@@ -638,6 +636,12 @@ def test_eskf_on_a_slope_retains_horizontal_acceleration_and_levels_the_magnetic
         estimator.update_imu(GyroscopeSample(t, i, (0, 0, 0)))
         estimator.update_imu(AccelerometerSample(t, i, raw(0, 0, 9.81)))
 
+    return estimator, t, raw
+
+
+def test_eskf_on_a_slope_retains_horizontal_acceleration_and_levels_the_magnetic_heading():
+    # A pitched chassis and an independent 90-degree yaw of the IMU.
+    estimator, t, raw = _stopped_with_tilt(0.32)
     before = np.asarray(estimator.state_vector)
     assert np.linalg.norm(before[2:4]) < 0.01
     estimator.update_imu(MagnetometerSample(t, 1, raw(40, 15, -40)))
@@ -655,3 +659,26 @@ def test_eskf_on_a_slope_retains_horizontal_acceleration_and_levels_the_magnetic
     # must not change heading.
     assert estimator.state_vector[4] == pytest.approx(after[4])
     assert estimator.rejected_magnetic_measurements == 0
+
+
+def test_commanded_yaw_ramp_does_not_lock_out_tilt_compensated_gyro():
+    estimator, t, raw = _stopped_with_tilt(0.18)
+    estimator.set_body_velocity(BodyVelocity(0, 0, 0.8))
+    for i in range(1, 21):
+        now = t + i * 10_000_000
+        estimator.update_imu(GyroscopeSample(now, 200 + i, raw(0, 0, min(0.08 * i, 0.8))))
+    assert estimator.state_vector[5] == pytest.approx(0.8, abs=0.03)
+    assert estimator.state_vector[4] > 0.68
+
+
+@pytest.mark.parametrize("spike", [(100, 0, 0), (0, -100, 0), (0, 0, 100), (0, 0, 2.5)])
+def test_isolated_gyro_outlier_cannot_corrupt_tilt_or_block_new_acceleration(spike):
+    estimator, t, raw = _stopped_with_tilt(0.18)
+    estimator.set_body_velocity(BodyVelocity(0.1, 0, 0))
+    before = np.asarray(estimator.state_vector)
+    for i in range(1, 13):
+        now = t + i * 10_000_000
+        estimator.update_imu(GyroscopeSample(now, 200 + i, raw(*spike) if i == 1 else (0, 0, 0)))
+        estimator.update_imu(AccelerometerSample(now, 200 + i, raw(1, 0, 9.81)))
+    expected = 0.1 * np.array([math.cos(before[4]), math.sin(before[4])])
+    np.testing.assert_allclose(np.asarray(estimator.state_vector)[2:4] - before[2:4], expected, atol=1e-5)
