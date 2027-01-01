@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from payload.domain.imu.measurements import _validate_vector
+from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, MagnetometerSample, _validate_vector
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,3 +33,57 @@ class ImuMount:
                 [-sp, cp * sr, cp * cr],
             ]
         )
+
+
+class ImuCompensator:
+    """Re-express calibrated sensor vectors in chassis axes at the chassis origin.
+
+    Reports stay immutable and retain their original frame. All three sensors
+    share the same mounting rotation. Only acceleration depends on position.
+    """
+
+    # Do not differentiate across a dropout, or amplify sub-millisecond
+    # bursts when host delivery time is the only available timestamp.
+    MAX_GYRO_AGE_NS = 100_000_000
+    MIN_DERIVATIVE_INTERVAL_NS = 500_000
+
+    def __init__(self, mount: ImuMount) -> None:
+        self._rotation = mount.rotation_to_chassis()
+        self._arm = np.asarray(mount.position_m, dtype=float)
+        self._offset = bool(self._arm.any())
+        self.reset()
+
+    def reset(self) -> None:
+        self._gyro_ns: int | None = None
+        self._omega = np.zeros(3)
+        self._alpha = np.zeros(3)
+
+    def update_gyro(self, sample: GyroscopeSample) -> np.ndarray | None:
+        """Store body angular velocity and its causal time derivative."""
+        now = sample.timestamp_monotonic_ns
+        if self._gyro_ns is not None and now <= self._gyro_ns:
+            return None
+        omega = self._rotation @ sample.angular_velocity_rad_s
+        dt_ns = now - self._gyro_ns if self._gyro_ns is not None else 0
+        if self.MIN_DERIVATIVE_INTERVAL_NS <= dt_ns <= self.MAX_GYRO_AGE_NS:
+            self._alpha = (omega - self._omega) * (1e9 / dt_ns)
+        else:
+            self._alpha = np.zeros(3)
+        self._gyro_ns = now
+        self._omega = omega
+        return omega.copy()
+
+    def has_fresh_gyro(self, timestamp_ns: int) -> bool:
+        return self._gyro_ns is not None and 0 <= timestamp_ns - self._gyro_ns <= self.MAX_GYRO_AGE_NS
+
+    def acceleration_at_origin(self, sample: AccelerometerSample) -> np.ndarray | None:
+        """Remove tangential and centripetal acceleration, retaining gravity."""
+        acceleration = self._rotation @ sample.acceleration_m_s2
+        if not self._offset:
+            return acceleration
+        if not self.has_fresh_gyro(sample.timestamp_monotonic_ns):
+            return None
+        return acceleration - np.cross(self._alpha, self._arm) - np.cross(self._omega, np.cross(self._omega, self._arm))
+
+    def magnetic_field(self, sample: MagnetometerSample) -> np.ndarray:
+        return self._rotation @ sample.magnetic_field_uT
