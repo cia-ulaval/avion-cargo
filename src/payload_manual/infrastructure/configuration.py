@@ -8,6 +8,7 @@ from payload.infrastructure.configuration import (
     WheelConfiguration,
     parse_payload_runtime_fields,
 )
+from payload.infrastructure.imu.configuration import ImuConfiguration
 from shared.infrastructure.configuration import integer
 
 
@@ -27,6 +28,7 @@ class ManualPayloadRuntimeConfiguration(PayloadRuntimeConfigurationValidation):
     uwb_retries: int | None = None
     baudrate: int = 460800
     ready_timeout_s: float = 10.0
+    imu: ImuConfiguration | None = None
 
     @classmethod
     def from_file(cls, path: str | Path) -> ManualPayloadRuntimeConfiguration:
