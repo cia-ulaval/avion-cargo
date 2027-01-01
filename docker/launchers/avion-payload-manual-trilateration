@@ -19,5 +19,9 @@ if [[ -n "$UART_DEVICE" ]]; then
     exit 1
   fi
 fi
+# compose exec runs this launcher independently of the ROS bridge.
+set +u
+source /opt/ros/jazzy/setup.bash
+set -u
 exec poetry run payload_manual_trilateration \
   --config "$CONFIG"
