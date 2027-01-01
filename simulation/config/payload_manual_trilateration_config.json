@@ -101,6 +101,7 @@
         "minimum_translation_observability_chi2": 11.83
       },
       "imu": {
+        "tilt_compensation": true,
         "acceleration_noise_std_m_s2": 0.25,
         "gyroscope_noise_std_rad_s": 0.03,
         "magnetometer_heading_noise_std_rad": 0.2,

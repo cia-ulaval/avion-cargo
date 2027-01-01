@@ -75,6 +75,7 @@ def test_configuration_groups_state_estimation_concerns():
         "gyroscope_noise_std_rad_s",
         "magnetometer_heading_noise_std_rad",
         "magnetometer_norm_relative_tolerance",
+        "tilt_compensation",
     }
     assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
     assert config.state_estimation.ekf.range_std_m == pytest.approx(0.03)
@@ -88,6 +89,7 @@ def test_configuration_groups_state_estimation_concerns():
     assert config.state_estimation.ekf.angular_acceleration_noise_std_rad_s2 == pytest.approx(0.7)
     assert config.state_estimation.ekf.initial_yaw_rate_std_rad_s == pytest.approx(0.5)
     assert config.state_estimation.ekf.minimum_translation_observability_chi2 == pytest.approx(11.83)
+    assert config.state_estimation.ekf.tilt_compensation is True
     assert config.state_estimation.ekf.imu_acceleration_noise_std_m_s2 == pytest.approx(0.25)
     assert config.state_estimation.ekf.imu_gyroscope_noise_std_rad_s == pytest.approx(0.03)
     assert config.state_estimation.ekf.magnetometer_heading_noise_std_rad == pytest.approx(0.2)
@@ -236,6 +238,7 @@ def test_state_estimation_groups_geometry_filter_and_bias_bounds():
         "gyroscope_noise_std_rad_s",
         "magnetometer_heading_noise_std_rad",
         "magnetometer_norm_relative_tolerance",
+        "tilt_compensation",
     }
     assert set(document["state_estimation"]) == {"geometry", "ekf", "bias_bounds"}
     assert config.state_estimation.bias_bounds.position_bias_bound_m == pytest.approx((0.02, 0.02))
@@ -281,6 +284,7 @@ def test_trilateration_uses_the_configured_mount_for_gyro_fusion(tmp_path):
     from payload.domain.positioning.events import DistanceSample
 
     raw = json.loads(CONFIG_PATH.read_text())
+    raw["state_estimation"]["ekf"]["imu"]["tilt_compensation"] = False
     raw["imu"]["mount"] = {"position_m": [0.05, 0, 0], "rpy_rad": [math.pi / 2, 0, 0]}
     path = tmp_path / "rotated.json"
     path.write_text(json.dumps(raw))
@@ -294,3 +298,16 @@ def test_trilateration_uses_the_configured_mount_for_gyro_fusion(tmp_path):
     # The physical Y axis of this sensor points along the chassis Z axis.
     estimator.update_imu(GyroscopeSample(10_000_000, 1, (0, 0.4, 0)))
     assert estimator.state_vector[5] == pytest.approx(0.4, abs=0.005)
+
+
+def test_tilt_compensation_is_opt_in_and_requires_a_boolean(tmp_path):
+    raw = json.loads(CONFIG_PATH.read_text())
+    options = raw["state_estimation"]["ekf"]["imu"]
+    del options["tilt_compensation"]
+    path = tmp_path / "without-tilt.json"
+    path.write_text(json.dumps(raw))
+    assert ManualPayloadTrilaterationConfiguration.from_file(path).state_estimation.ekf.tilt_compensation is False
+    options["tilt_compensation"] = "false"
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="tilt_compensation"):
+        ManualPayloadTrilaterationConfiguration.from_file(path)

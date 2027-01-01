@@ -614,3 +614,44 @@ def test_rejected_gyroscope_does_not_inject_acceleration_through_sensor_offset()
     estimator.update_imu(AccelerometerSample(t0 + 10_000_000, 1, (0, 0, 9.81)))
     estimator.update_imu(GyroscopeSample(t0 + 20_000_000, 3, (0, 0, 0)))
     assert estimator.state_vector[2:4] == pytest.approx(before[2:4])
+
+
+def test_eskf_on_a_slope_retains_horizontal_acceleration_and_levels_the_magnetic_heading():
+    # A pitched chassis and an independent 90-degree yaw of the IMU.
+    mount = ImuMount(position_m=(0.05, 0, 0.06), rpy_rad=(0, 0, math.pi / 2))
+    estimator, t0 = _make_host_timestamped_tracking_estimator(imu_mount=mount, tilt_compensation=True)
+    estimator.set_body_velocity(BodyVelocity(0, 0, 0))
+    point = Position(0.4 * math.cos(0.6), 0.4 * math.sin(0.6), TAG_HEIGHT_M)
+    pitch = 0.32
+    sine, cosine = math.sin(pitch), math.cos(pitch)
+
+    def raw(x, y, z):
+        # Level -> chassis -> sensor.
+        return (y, sine * z - cosine * x, sine * x + cosine * z)
+
+    # Stop, let UWB velocity settle and observe gravity.
+    for i in range(1, 201):
+        t = t0 + i * 10_000_000
+        if i % 10 == 0:
+            for name, anchor in ANCHORS.items():
+                estimator.update(DistanceSample(name, _range(point, anchor), 100 + i, received_at_monotonic_ns=t))
+        estimator.update_imu(GyroscopeSample(t, i, (0, 0, 0)))
+        estimator.update_imu(AccelerometerSample(t, i, raw(0, 0, 9.81)))
+
+    before = np.asarray(estimator.state_vector)
+    assert np.linalg.norm(before[2:4]) < 0.01
+    estimator.update_imu(MagnetometerSample(t, 1, raw(40, 15, -40)))
+    estimator.set_body_velocity(BodyVelocity(0.1, 0, 0))
+    for i in range(1, 12):
+        now = t + i * 10_000_000
+        estimator.update_imu(GyroscopeSample(now, 200 + i, (0, 0, 0)))
+        estimator.update_imu(AccelerometerSample(now, 200 + i, raw(1, 0, 9.81)))
+
+    after = np.asarray(estimator.state_vector)
+    expected = 0.1 * np.array([math.cos(before[4]), math.sin(before[4])])
+    np.testing.assert_allclose(after[2:4] - before[2:4], expected, atol=1e-5)
+    estimator.update_imu(MagnetometerSample(now, 2, raw(40, 15, 40)))
+    # Same horizontal field and strength. Reversing its vertical component
+    # must not change heading.
+    assert estimator.state_vector[4] == pytest.approx(after[4])
+    assert estimator.rejected_magnetic_measurements == 0

@@ -104,6 +104,7 @@ class RangeMotionEskfConfiguration:
     imu_gyroscope_noise_std_rad_s: float
     magnetometer_heading_noise_std_rad: float
     magnetometer_norm_relative_tolerance: float
+    tilt_compensation: bool = False
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "RangeMotionEskfConfiguration":
@@ -114,6 +115,9 @@ class RangeMotionEskfConfiguration:
         imu = raw.get("imu", {})
         if not isinstance(imu, dict):
             raise ValueError("state_estimation.ekf.imu must be an object")
+        tilt = imu.get("tilt_compensation", False)
+        if not isinstance(tilt, bool):
+            raise ValueError("state_estimation.ekf.imu.tilt_compensation must be a boolean")
         if not isinstance(motion, dict):
             raise ValueError("state_estimation.ekf.motion must be an object")
 
@@ -153,6 +157,7 @@ class RangeMotionEskfConfiguration:
                 section="state_estimation.ekf.motion",
                 default=11.83,
             ),
+            tilt_compensation=tilt,
             imu_acceleration_noise_std_m_s2=_positive_float(
                 imu, "acceleration_noise_std_m_s2", section="state_estimation.ekf.imu", default=0.25
             ),
@@ -181,6 +186,7 @@ class RangeMotionEskfConfiguration:
             "angular_acceleration_noise_std_rad_s2": self.angular_acceleration_noise_std_rad_s2,
             "initial_yaw_rate_std_rad_s": self.initial_yaw_rate_std_rad_s,
             "minimum_translation_observability_chi2": self.minimum_translation_observability_chi2,
+            "tilt_compensation": self.tilt_compensation,
             "imu_acceleration_noise_std_m_s2": self.imu_acceleration_noise_std_m_s2,
             "imu_gyroscope_noise_std_rad_s": self.imu_gyroscope_noise_std_rad_s,
             "magnetometer_heading_noise_std_rad": self.magnetometer_heading_noise_std_rad,

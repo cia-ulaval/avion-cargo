@@ -10,6 +10,7 @@ import numpy as np
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
 from payload.domain.imu.mount import ImuCompensator, ImuMount
+from payload.domain.imu.tilt import ChassisTilt
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
 from payload.domain.positioning.position_estimator import PositionEstimator
 from shared.contracts.geometry import Position, PositionEstimate
@@ -64,6 +65,7 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         max_initialization_condition: float = 1e6,
         max_iterations: int = 20,
         imu_mount: ImuMount = ImuMount(),
+        tilt_compensation: bool = False,
         imu_acceleration_noise_std_m_s2: float = 0.25,
         imu_gyroscope_noise_std_rad_s: float = 0.03,
         magnetometer_heading_noise_std_rad: float = 0.2,
@@ -154,6 +156,9 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
         self._last_motion_innovation_norm_m_s: float | None = None
         self._max_initialization_condition = float(max_initialization_condition)
         self._max_iterations = max_iterations
+        if not isinstance(tilt_compensation, bool):
+            raise ValueError("tilt_compensation must be a boolean")
+        self._tilt = ChassisTilt() if tilt_compensation else None
         self._imu = ImuCompensator(imu_mount)
         self._acceleration_time_us: int | None = None
         self._last_acceleration_body_xy: np.ndarray | None = None
@@ -331,49 +336,17 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             self._predict_to(timestamp_us)
 
         if isinstance(event, AccelerometerSample):
-            origin = self._imu.acceleration_at_origin(event)
-            if origin is None:
+            acceleration = self._tag_acceleration(event)
+            if acceleration is None:
                 self._clear_acceleration()
                 return self._latest_estimate
-            # Prediction tracks the UWB tag. The runtime converts its position
-            # and velocity back to the chassis origin exactly once at publication.
-            self._last_acceleration_body_xy = origin[:2] + self._imu.planar_rotation_acceleration(
-                event.timestamp_monotonic_ns, self._payload_to_tag_offset_xy_m
-            )
+            self._last_acceleration_body_xy = acceleration
             self._acceleration_time_us = timestamp_us
         elif isinstance(event, GyroscopeSample):
-            omega = self._imu.update_gyro(event)
-            if omega is None:
-                self.rejected_imu_out_of_order += 1
+            if not self._update_gyro(event):
                 return self._latest_estimate
-            if self.initialized and not self._scalar_measurement_update(
-                state_index=5,
-                measurement=float(omega[2]),
-                variance=self._imu_gyroscope_variance,
-                gate_sigma=self._outlier_gate_sigma,
-            ):
-                # Never use a rejected angular rate for a lever-arm correction.
-                self._imu.reset()
-                self._clear_acceleration()
-                return self._latest_estimate
-        elif isinstance(event, MagnetometerSample):
-            field = self._imu.magnetic_field(event)
-            magnitude = float(np.linalg.norm(field))
-            if not math.isfinite(magnitude) or math.hypot(field[0], field[1]) < 1e-6:
-                self.rejected_magnetic_measurements += 1
-                return self._latest_estimate
-            if self._magnetic_field_norm_reference is None:
-                self._magnetic_field_norm_reference = magnitude
-            relative_error = abs(magnitude - self._magnetic_field_norm_reference) / self._magnetic_field_norm_reference
-            if relative_error > self._magnetometer_norm_relative_tolerance:
-                self.rejected_magnetic_measurements += 1
-                return self._latest_estimate
-            # For a level chassis with +X forward, this is the planar magnetic
-            # heading. The arbitrary magnetic-north alignment is calibrated
-            # against the VTOL frame when yaw first becomes observable.
-            self._latest_magnetometer_heading = math.atan2(-float(field[1]), float(field[0]))
-            if self.initialized:
-                self._update_magnetic_heading()
+        elif not self._update_magnetometer(event):
+            return self._latest_estimate
 
         if not self.initialized or self._latest_estimate is None:
             return self._latest_estimate
@@ -398,6 +371,79 @@ class RangeMotionErrorStateKalmanFilter(PositionEstimator):
             quality=self._quality(),
         )
         return self._latest_estimate
+
+    def _tag_acceleration(self, event: AccelerometerSample) -> np.ndarray | None:
+        origin = self._imu.acceleration_at_origin(event)
+        if origin is None:
+            return None
+        up = None
+        if self._tilt is not None:
+            command = self._body_velocity
+            stopped = (
+                math.hypot(command.vx_m_s, command.vy_m_s) < 0.01
+                and abs(command.yaw_rate_rad_s) < 0.02
+                and (self._state is None or np.linalg.norm(self._state[2:4]) < 0.05)
+            )
+            self._tilt.observe_gravity(event.timestamp_monotonic_ns, origin, stopped=stopped)
+            up = self._tilt.up_at(event.timestamp_monotonic_ns)
+            if up is None:
+                return None
+            origin = self._tilt.level(origin, up)
+        # Prediction tracks the UWB tag. Publication converts its position
+        # and velocity back to the chassis origin exactly once.
+        return origin[:2] + self._imu.planar_rotation_acceleration(
+            event.timestamp_monotonic_ns, self._payload_to_tag_offset_xy_m, up
+        )
+
+    def _update_gyro(self, event: GyroscopeSample) -> bool:
+        omega = self._imu.update_gyro(event)
+        if omega is None:
+            self.rejected_imu_out_of_order += 1
+            return False
+        up = None
+        if self._tilt is not None:
+            self._tilt.update_gyro(event.timestamp_monotonic_ns, omega)
+            up = self._tilt.up_at(event.timestamp_monotonic_ns)
+            if up is None:
+                self._clear_acceleration()
+                return False
+        rate, _ = self._imu.yaw_kinematics(up)
+        if self.initialized and not self._scalar_measurement_update(
+            state_index=5,
+            measurement=rate,
+            variance=self._imu_gyroscope_variance,
+            gate_sigma=self._outlier_gate_sigma,
+        ):
+            # Never use a rejected angular rate for tilt or lever-arm correction.
+            self._imu.reset()
+            if self._tilt is not None:
+                self._tilt = ChassisTilt()
+            self._clear_acceleration()
+            return False
+        return True
+
+    def _update_magnetometer(self, event: MagnetometerSample) -> bool:
+        field = self._imu.magnetic_field(event)
+        if self._tilt is not None:
+            up = self._tilt.up_at(event.timestamp_monotonic_ns)
+            if up is None:
+                return False
+            field = self._tilt.level(field, up)
+        magnitude = float(np.linalg.norm(field))
+        if not math.isfinite(magnitude) or math.hypot(field[0], field[1]) < 1e-6:
+            self.rejected_magnetic_measurements += 1
+            return False
+        if self._magnetic_field_norm_reference is None:
+            self._magnetic_field_norm_reference = magnitude
+        relative_error = abs(magnitude - self._magnetic_field_norm_reference) / self._magnetic_field_norm_reference
+        if relative_error > self._magnetometer_norm_relative_tolerance:
+            self.rejected_magnetic_measurements += 1
+            return False
+        # Align magnetic north to the VTOL frame once yaw becomes observable.
+        self._latest_magnetometer_heading = math.atan2(-float(field[1]), float(field[0]))
+        if self.initialized:
+            self._update_magnetic_heading()
+        return True
 
     def _scalar_measurement_update(
         self,
