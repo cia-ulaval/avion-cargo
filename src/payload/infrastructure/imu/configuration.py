@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias
+
+from payload.domain.imu.mount import ImuMount
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +19,7 @@ class GazeboImuConfiguration:
     inertial_topic: str
     magnetic_field_topic: str
     reports: ImuReportRates
+    mount: ImuMount = ImuMount()
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +28,7 @@ class Bno085ImuConfiguration:
     address: int = 0x4A
     i2c_frequency_hz: int = 400_000
     reports: ImuReportRates = ImuReportRates()
+    mount: ImuMount = ImuMount()
 
 
 ImuConfiguration: TypeAlias = GazeboImuConfiguration | Bno085ImuConfiguration
@@ -54,11 +57,12 @@ def parse_imu_configuration(raw: Any, *, section: str = "imu") -> ImuConfigurati
     if unexpected_report_keys:
         raise ValueError(f"{section}.reports_hz has unsupported field(s): {', '.join(sorted(unexpected_report_keys))}")
 
+    mount = _parse_mount(raw["mount"], f"{section}.mount") if "mount" in raw else ImuMount()
+    provider_field = "topics" if imu_type == "gazebo" else "i2c"
+    unexpected = raw.keys() - {"type", provider_field, "reports_hz", "mount"}
+    if unexpected:
+        raise ValueError(f"{section} has unsupported field(s): {', '.join(sorted(unexpected))}")
     if imu_type == "gazebo":
-        allowed = {"type", "topics", "reports_hz"}
-        unexpected = raw.keys() - allowed
-        if unexpected:
-            raise ValueError(f"{section} has unsupported field(s): {', '.join(sorted(unexpected))}")
         topics = raw.get("topics")
         if not isinstance(topics, dict):
             raise ValueError(f"{section}.topics must be an object")
@@ -70,12 +74,8 @@ def parse_imu_configuration(raw: Any, *, section: str = "imu") -> ImuConfigurati
             raise ValueError(f"{section}.topics.inertial must be a non-empty string")
         if not isinstance(magnetic, str) or not magnetic.strip():
             raise ValueError(f"{section}.topics.magnetic_field must be a non-empty string")
-        return GazeboImuConfiguration("gazebo", inertial, magnetic, reports)
+        return GazeboImuConfiguration("gazebo", inertial, magnetic, reports, mount)
 
-    allowed = {"type", "i2c", "reports_hz"}
-    unexpected = raw.keys() - allowed
-    if unexpected:
-        raise ValueError(f"{section} has unsupported field(s): {', '.join(sorted(unexpected))}")
     i2c = raw.get("i2c", {})
     if not isinstance(i2c, dict):
         raise ValueError(f"{section}.i2c must be an object")
@@ -91,7 +91,22 @@ def parse_imu_configuration(raw: Any, *, section: str = "imu") -> ImuConfigurati
     frequency = i2c.get("frequency_hz", 400_000)
     if isinstance(frequency, bool) or not isinstance(frequency, int) or not 10_000 <= frequency <= 1_000_000:
         raise ValueError(f"{section}.i2c.frequency_hz must be an integer in [10000, 1000000]")
-    return Bno085ImuConfiguration("bno085", address, frequency, reports)
+    return Bno085ImuConfiguration("bno085", address, frequency, reports, mount)
+
+
+def _parse_mount(raw: Any, section: str) -> ImuMount:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{section} must be an object")
+    unexpected = raw.keys() - {"position_m", "rpy_rad"}
+    if unexpected:
+        raise ValueError(f"{section} has unsupported field(s): {', '.join(sorted(unexpected))}")
+    for key in ("position_m", "rpy_rad"):
+        if not isinstance(raw.get(key), list):
+            raise ValueError(f"{section}.{key} must be an array of three numbers")
+    try:
+        return ImuMount(position_m=tuple(raw["position_m"]), rpy_rad=tuple(raw["rpy_rad"]))
+    except ValueError as exc:
+        raise ValueError(f"{section}.{exc}") from exc
 
 
 def _rate(raw: dict[str, Any], key: str, default: int, section: str) -> int:

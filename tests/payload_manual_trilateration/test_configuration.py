@@ -161,6 +161,18 @@ def test_tag_offset_in_chassis_frame_matches_the_payload_sdf_link():
     assert config.state_estimation.geometry.tag_offset_in_chassis_frame_m == pytest.approx(tag_coordinates)
 
 
+@pytest.mark.parametrize("sensor_name", ["payload_imu", "payload_magnetometer"])
+def test_imu_mount_matches_the_sensor_pose_relative_to_the_chassis(sensor_name):
+    config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
+    mount = config.manual.imu.mount
+    payload_sdf = ET.parse(ROOT / "simulation" / "models" / "payload" / "model.sdf").getroot()
+    pose = payload_sdf.find(f".//link[@name='chassis']/sensor[@name='{sensor_name}']/pose")
+    assert pose is not None
+    assert pose.get("relative_to", "chassis") == "chassis"
+    assert pose.get("degrees", "false") == "false"
+    assert mount.position_m + mount.rpy_rad == pytest.approx([float(value) for value in pose.text.split()])
+
+
 def test_configured_vtol_frame_positions_match_restored_simulation_sdf():
     config = ManualPayloadTrilaterationConfiguration.from_file(CONFIG_PATH)
     simulation_world = ET.parse(ROOT / "simulation" / "worlds" / "payload_manual_trilateration.sdf").getroot()

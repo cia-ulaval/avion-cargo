@@ -61,6 +61,10 @@
   ],
   "imu": {
     "type": "bno085",
+    "mount": {
+      "position_m": [0.0, 0.0, 0.0],
+      "rpy_rad": [0.0, 0.0, 0.0]
+    },
     "i2c": {
       "address": "0x4A",
       "frequency_hz": 400000
