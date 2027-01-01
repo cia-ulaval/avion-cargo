@@ -85,12 +85,28 @@ class ImuCompensator:
             return None
         return acceleration - np.cross(self._alpha, self._arm) - np.cross(self._omega, np.cross(self._omega, self._arm))
 
-    def planar_rotation_acceleration(self, timestamp_ns: int, offset_xy_m: tuple[float, float]) -> np.ndarray:
+    def yaw_kinematics(self, up: np.ndarray | None) -> tuple[float, float]:
+        """Heading rate of projected chassis X, and its derivative."""
+        if up is None:
+            return float(self._omega[2]), float(self._alpha[2])
+        # For ZYX attitude, yaw rate = (q sin(roll) + r cos(roll)) / cos(pitch).
+        # Express it in terms of up, which evolves as -omega x up.
+        up_dot = -np.cross(self._omega, up)
+        denominator = up[1:] @ up[1:]
+        rate = (self._omega[1:] @ up[1:]) / denominator
+        numerator_dot = self._alpha[1:] @ up[1:] + self._omega[1:] @ up_dot[1:]
+        derivative = (numerator_dot - rate * 2 * (up[1:] @ up_dot[1:])) / denominator
+        return float(rate), float(derivative)
+
+    def planar_rotation_acceleration(
+        self, timestamp_ns: int, offset_xy_m: tuple[float, float], up: np.ndarray | None = None
+    ) -> np.ndarray:
         """Acceleration of a planar reference point relative to the origin."""
         if not self.has_fresh_gyro(timestamp_ns):
             return np.zeros(2)
         x, y = offset_xy_m
-        return self._alpha[2] * np.array([-y, x]) - self._omega[2] ** 2 * np.array([x, y])
+        rate, derivative = self.yaw_kinematics(up)
+        return derivative * np.array([-y, x]) - rate**2 * np.array([x, y])
 
     def magnetic_field(self, sample: MagnetometerSample) -> np.ndarray:
         return self._rotation @ sample.magnetic_field_uT
