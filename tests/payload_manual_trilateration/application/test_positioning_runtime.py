@@ -5,10 +5,11 @@ import math
 import numpy as np
 import pytest
 
+from payload.application.positioning_runtime import RangeMotionPositioningRuntime
 from payload.domain.body_velocity import BodyVelocity
+from payload.domain.imu.measurements import GyroscopeSample
 from payload.domain.positioning.events import DistanceSample
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
-from payload.application.positioning_runtime import RangeMotionPositioningRuntime
 from shared.contracts.geometry import Position
 
 ANCHORS = {
@@ -204,3 +205,25 @@ def test_same_timestamp_ranges_do_not_repeatedly_apply_same_motion_input():
         )
 
     assert estimator.motion_update_count <= 1
+
+
+def test_imu_cannot_republish_a_chassis_state_after_the_last_range_expires():
+    runtime, _ = _make_runtime()
+    _send_bootstrap(runtime, Position(0.0, 0.0, TAG_HEIGHT_M))
+    runtime.set_body_velocity(BodyVelocity(0.1, 0, 0))
+    for i in range(1, 41):
+        anchor_id = tuple(ANCHORS)[i % len(ANCHORS)]
+        runtime.process(
+            DistanceSample(
+                anchor_id,
+                _range(Position(i * 0.01, 0, TAG_HEIGHT_M), ANCHORS[anchor_id]),
+                i + 3,
+                device_monotonic_us=1_000_000 + i * 100_000,
+            )
+        )
+    assert runtime.latest_state() is not None
+    runtime.process_imu(GyroscopeSample(5_240_000_000, 1, (0, 0, 0)))
+    assert runtime.latest_state() is not None
+    snapshot = runtime.process_imu(GyroscopeSample(5_251_000_000, 2, (0, 0, 0)))
+    assert snapshot.status == "waiting_for_fresh_ranges"
+    assert snapshot.tag_estimate is snapshot.state_estimate is runtime.latest_state() is None

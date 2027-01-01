@@ -159,8 +159,12 @@ class RangeMotionPositioningRuntime:
     def process_imu(self, event: ImuEvent) -> RangeMotionPositioningSnapshot:
         """Apply one inertial or magnetic observation and refresh the planar state."""
         estimate = self._estimator.update_imu(event)
-        estimate_is_new = estimate is not None and (self._latest is None or estimate.sequence > self._latest.sequence)
-        if estimate_is_new:
+        if estimate is None:
+            # The filter can expire the last absolute fix on an IMU event.
+            self._latest = None
+            self._last_event_sequence = None
+            self._latest_state = None
+        elif self._latest is None or estimate.sequence > self._latest.sequence:
             self._latest = estimate
             self._last_event_sequence = estimate.sequence
             self._latest_state = self._make_state_estimate(estimate)
