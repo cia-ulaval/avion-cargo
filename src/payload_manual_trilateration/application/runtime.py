@@ -8,11 +8,11 @@ from typing import Any, Protocol
 
 from loguru import logger
 
+from payload.application.imu.calibration_service import ImuCalibrationService
 from payload.application.omni_wheel_controller import OmniWheelController
 from payload.domain.body_velocity import BodyVelocity
-from payload.domain.imu.measurements import ImuEvent
 from payload.domain.imu.calibration import ImuCalibrationRequest
-from payload.application.imu.calibration_service import ImuCalibrationService
+from payload.domain.imu.measurements import ImuEvent
 from payload.domain.imu.sensor import ImuSensor
 from payload.domain.positioning.distance_sensor import DistanceSensor
 from payload.domain.positioning.events import DistanceEvent, DistanceFailure, DistanceSample
@@ -395,9 +395,7 @@ class ManualControlRuntime:
                     self._imu_calibration_task = task
 
             if rejection is not None:
-                await self._peer.send_imu_calibration_status(
-                    request.request_id, "rejected", message=rejection
-                )
+                await self._peer.send_imu_calibration_status(request.request_id, "rejected", message=rejection)
 
     async def _run_imu_calibration(self, request: ImuCalibrationRequest) -> None:
         try:
@@ -422,9 +420,7 @@ class ManualControlRuntime:
             raise
         except Exception as exc:
             logger.exception("IMU calibration request {} failed", request.request_id)
-            await self._peer.send_imu_calibration_status(
-                request.request_id, "failed", message=str(exc)[:240]
-            )
+            await self._peer.send_imu_calibration_status(request.request_id, "failed", message=str(exc)[:240])
         finally:
             async with self._state_lock:
                 if self._imu_calibration_task is asyncio.current_task():

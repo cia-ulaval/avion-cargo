@@ -9,7 +9,6 @@ from typing import Any
 from loguru import logger
 
 from payload.domain.imu.calibration import ImuCalibrationResult
-
 from payload.domain.imu.measurements import AccelerometerSample, GyroscopeSample, ImuEvent, MagnetometerSample
 from payload.infrastructure.imu.configuration import GazeboImuConfiguration
 
@@ -87,18 +86,19 @@ class GazeboImuSensor:
         timestamp = time.monotonic_ns()
         self._sequences["acceleration"] += 1
         self._sequences["gyro"] += 1
-        self._offer_from_thread(
-            AccelerometerSample(
-                timestamp,
-                self._sequences["acceleration"],
-                (message.linear_acceleration.x, message.linear_acceleration.y, message.linear_acceleration.z),
-            )
-        )
+        # Use the angular rate from this packet for its lever-arm correction.
         self._offer_from_thread(
             GyroscopeSample(
                 timestamp,
                 self._sequences["gyro"],
                 (message.angular_velocity.x, message.angular_velocity.y, message.angular_velocity.z),
+            )
+        )
+        self._offer_from_thread(
+            AccelerometerSample(
+                timestamp,
+                self._sequences["acceleration"],
+                (message.linear_acceleration.x, message.linear_acceleration.y, message.linear_acceleration.z),
             )
         )
 
@@ -159,7 +159,6 @@ class GazeboImuSensor:
             if event is None:
                 return
             yield event
-
 
     async def calibrate_and_save(self, duration_seconds: float) -> ImuCalibrationResult:
         """Exercise the calibration request lifecycle in simulation.

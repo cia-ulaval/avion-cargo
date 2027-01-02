@@ -738,7 +738,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <p class="positioning-note">The planar ESKF combines asynchronous UWB range corrections with calibrated accelerometer, gyroscope and magnetometer measurements. Inertial measurements propagate motion and heading between range updates; magnetic heading corrections are accepted only when the field magnitude is consistent. Wheel velocity setpoints remain a separate noisy motion constraint. The IMU mounting is assumed level and aligned with the chassis in this implementation.</p>
+      <p class="positioning-note">The planar ESKF combines UWB ranges, wheel commands and calibrated IMU measurements. The configured IMU pose corrects the sensor axes and the acceleration caused by rotation about the chassis. With tilt compensation enabled, keep the chassis still at startup to establish vertical. An initial translation establishes heading relative to the aircraft.</p>
     </section>
 
     <footer class="footer"><span>WASD · payload body axes</span><span>Q / E · rotate about plane normal</span><span>UWB + inertial ESKF · manual control</span></footer>

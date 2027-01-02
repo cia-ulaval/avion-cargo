@@ -11,14 +11,13 @@ from d3kble import D3KNode, IncomingRequest
 from loguru import logger
 
 from payload.domain.imu.calibration import ImuCalibrationRequest, ImuCalibrationResult, ImuCalibrationState
-
 from payload_manual_trilateration.domain.manual_control import ManualControlCommand, ReferenceVelocity
-from shared.infrastructure.d3kble.router import D3kbleMessageRouter, D3kbleRouteRegistration
 from payload_manual_trilateration.infrastructure.d3kble.imu_calibration_protocol import (
     decode_calibration_request,
     encode_calibration_accepted,
     encode_calibration_status,
 )
+from shared.infrastructure.d3kble.router import D3kbleMessageRouter, D3kbleRouteRegistration
 
 PROTOCOL_NAME = "payload-manual-control"
 PROTOCOL_VERSION = 2
@@ -195,7 +194,6 @@ class D3kbleManualControlPeer:
                 )
 
         ticket.ack_future.add_done_callback(report_delivery_result)
-
 
     async def _on_request(self, request: IncomingRequest) -> dict[str, Any]:
         """Handle the dedicated D3K BLE IMU-calibration request route.

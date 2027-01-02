@@ -35,6 +35,9 @@ Le superviseur de lacet Python a été supprimé.
 Consultez le **[wiki du projet](https://github.com/cia-ulaval/avion-cargo/wiki)** pour l’installation,
 la calibration de la caméra, les essais en simulation, l’utilisation sur Raspberry Pi et la configuration.
 
+Le [guide de montage de l’IMU](docs/montage-imu.md) décrit la pose du BNO085, la compensation d’inclinaison
+et le test de rotation dans Gazebo pour la trilatération manuelle.
+
 La [fiche descriptive du projet](https://github.com/cia-ulaval/avion-cargo/wiki/Fiche-descriptive-avion-cargo)
 présente les objectifs, les livrables et les profils recherchés.
 

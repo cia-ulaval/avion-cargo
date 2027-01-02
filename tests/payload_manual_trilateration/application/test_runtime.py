@@ -3,9 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from payload.application.imu.calibration_service import ImuCalibrationService
 from payload.domain.body_velocity import BodyVelocity
 from payload.domain.imu.calibration import ImuCalibrationRequest, ImuCalibrationResult
-from payload.application.imu.calibration_service import ImuCalibrationService
 from payload_manual_trilateration.application.runtime import ManualControlLimits, ManualControlRuntime
 from payload_manual_trilateration.domain.manual_control import ManualControlCommand, ReferenceVelocity
 

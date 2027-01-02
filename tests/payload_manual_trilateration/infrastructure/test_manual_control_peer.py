@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from payload.domain.imu.calibration import ImuCalibrationRequest, ImuCalibrationResult
 from payload_manual_trilateration.domain.manual_control import ManualControlCommand, ReferenceVelocity
+from payload_manual_trilateration.infrastructure.d3kble.imu_calibration_protocol import (
+    encode_calibration_accepted,
+    encode_calibration_request,
+)
 from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer import (
     D3kbleManualControlPeer,
     ManualControlProtocolError,
@@ -16,11 +21,6 @@ from payload_manual_trilateration.infrastructure.d3kble.manual_control_peer impo
 from shared.contracts.geometry import Position, PositionEstimate
 from shared.infrastructure.d3kble.router import D3kbleMessageRouter
 from tests.d3kble_fakes import FakeIncomingRequest
-from payload.domain.imu.calibration import ImuCalibrationRequest, ImuCalibrationResult
-from payload_manual_trilateration.infrastructure.d3kble.imu_calibration_protocol import (
-    encode_calibration_accepted,
-    encode_calibration_request,
-)
 
 
 class FakeTicket:
@@ -451,9 +451,7 @@ async def test_peer_reports_calibration_status_as_a_payload_message():
     peer = D3kbleManualControlPeer(node, router, controller_peer_id=50)
 
     result = ImuCalibrationResult(10.0, 2, True)
-    await peer.send_imu_calibration_status(
-        "calibration-456", "completed", message="saved", result=result
-    )
+    await peer.send_imu_calibration_status("calibration-456", "completed", message="saved", result=result)
     peer_id, payload = node.comms.sent
     assert peer_id == 50
     assert payload["protocol"] == "payload-imu-calibration"

@@ -9,8 +9,7 @@ def _validate_vector(values: tuple[float, float, float], name: str) -> None:
     if not isinstance(values, tuple) or len(values) != 3:
         raise ValueError(f"{name} must be a tuple of three values")
     if any(
-        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
-        for value in values
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in values
     ):
         raise ValueError(f"{name} must contain three finite values")
 

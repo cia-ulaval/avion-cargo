@@ -167,9 +167,10 @@ class Bno085Sensor:
             return
 
         self._ready.set()
+        # Read gyro first when both reports are due for the same polling cycle.
         intervals = {
-            "acceleration": 1.0 / self._config.reports.accelerometer_hz,
             "gyro": 1.0 / self._config.reports.gyroscope_hz,
+            "acceleration": 1.0 / self._config.reports.accelerometer_hz,
             "magnetic": 1.0 / self._config.reports.magnetometer_hz,
         }
         due = {name: time.monotonic() for name in intervals}

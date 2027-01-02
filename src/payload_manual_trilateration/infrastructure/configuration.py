@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from payload.domain.imu.mount import ImuMount
 from payload.domain.positioning.range_motion_eskf import RangeMotionErrorStateKalmanFilter
 from payload.infrastructure.configuration import (
     PayloadRuntimeConfigurationValidation,
@@ -103,6 +104,7 @@ class RangeMotionEskfConfiguration:
     imu_gyroscope_noise_std_rad_s: float
     magnetometer_heading_noise_std_rad: float
     magnetometer_norm_relative_tolerance: float
+    tilt_compensation: bool = False
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "RangeMotionEskfConfiguration":
@@ -113,6 +115,9 @@ class RangeMotionEskfConfiguration:
         imu = raw.get("imu", {})
         if not isinstance(imu, dict):
             raise ValueError("state_estimation.ekf.imu must be an object")
+        tilt = imu.get("tilt_compensation", False)
+        if not isinstance(tilt, bool):
+            raise ValueError("state_estimation.ekf.imu.tilt_compensation must be a boolean")
         if not isinstance(motion, dict):
             raise ValueError("state_estimation.ekf.motion must be an object")
 
@@ -152,6 +157,7 @@ class RangeMotionEskfConfiguration:
                 section="state_estimation.ekf.motion",
                 default=11.83,
             ),
+            tilt_compensation=tilt,
             imu_acceleration_noise_std_m_s2=_positive_float(
                 imu, "acceleration_noise_std_m_s2", section="state_estimation.ekf.imu", default=0.25
             ),
@@ -180,6 +186,7 @@ class RangeMotionEskfConfiguration:
             "angular_acceleration_noise_std_rad_s2": self.angular_acceleration_noise_std_rad_s2,
             "initial_yaw_rate_std_rad_s": self.initial_yaw_rate_std_rad_s,
             "minimum_translation_observability_chi2": self.minimum_translation_observability_chi2,
+            "tilt_compensation": self.tilt_compensation,
             "imu_acceleration_noise_std_m_s2": self.imu_acceleration_noise_std_m_s2,
             "imu_gyroscope_noise_std_rad_s": self.imu_gyroscope_noise_std_rad_s,
             "magnetometer_heading_noise_std_rad": self.magnetometer_heading_noise_std_rad,
@@ -230,13 +237,19 @@ class ManualPayloadTrilaterationConfiguration:
         config = cls(manual=manual, state_estimation=state_estimation)
 
         # Validate anchor observability and all filter parameters at startup.
-        RangeMotionErrorStateKalmanFilter(
-            config.state_estimation.geometry.anchor_positions_by_id,
-            tag_height_m=config.state_estimation.geometry.tag_height_m,
-            payload_to_tag_offset_xy_m=config.state_estimation.geometry.tag_offset_in_chassis_frame_m[:2],
-            **config.state_estimation.ekf.filter_kwargs(),
-        )
+        config.create_estimator()
         return config
+
+    def create_estimator(self) -> RangeMotionErrorStateKalmanFilter:
+        """Use the same geometry and IMU mounting for validation and operation."""
+        geometry = self.state_estimation.geometry
+        return RangeMotionErrorStateKalmanFilter(
+            geometry.anchor_positions_by_id,
+            tag_height_m=geometry.tag_height_m,
+            payload_to_tag_offset_xy_m=geometry.tag_offset_in_chassis_frame_m[:2],
+            imu_mount=self.manual.imu.mount if self.manual.imu is not None else ImuMount(),
+            **self.state_estimation.ekf.filter_kwargs(),
+        )
 
 
 def _parse_geometry(raw: Any) -> PositioningGeometryConfiguration:
